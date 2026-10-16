@@ -124,11 +124,11 @@ def main():
         inp = ds.inp   # GloVe [C, 300]
 
     # Build model and load weights.
-    # NOTE: the adjacency matrix (A/adj) is registered as a model buffer and restored from the
-    # checkpoint via load_state_dict, so the adjacency source below only needs matching shape.
+    # A/adj are restored from the checkpoint. Do not consult a dataset-level graph here:
+    # it may belong to a different labeled subset, and evaluation must reproduce saved weights.
     model = build_model(ds.num_classes, backbone=args.backbone, variant=args.variant,
                         pretrained=args.pretrained, t=args.gcn_t,
-                        adj_file=os.path.join(args.data_dir, "custom_adj.pkl"),
+                        adj_file=None,
                         inp=inp).to(device)
     sd = ckpt["algorithm"] if "algorithm" in ckpt else ckpt
     model_sd = sd.get("ema_model" if args.use_ema else "model", sd.get("model", sd))

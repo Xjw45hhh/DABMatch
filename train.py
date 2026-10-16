@@ -18,8 +18,11 @@ Usage
     python train.py --c configs/freematch_mlgcn.yaml --save_name baseline
 """
 import argparse
+import hashlib
+import json
 import math
 import os
+import pickle
 import random
 import sys
 import time
@@ -62,7 +65,8 @@ def add_argument(parser):
     # data
     parser.add_argument("--data_dir", type=str, default=r"dataset/custom_muti")
     parser.add_argument("--num_classes", type=int, default=15)
-    parser.add_argument("--adj_file", type=str, default=None)
+    parser.add_argument("--adj_file", type=str, default=None,
+                        help="compatibility path; training always rebuilds the graph from labeled data")
     parser.add_argument("--inp_file", type=str, default=None)
     parser.add_argument("--labeled_ratio", type=float, default=0.2)
     parser.add_argument("--split_mode", type=str, default="by_prefix", choices=["random", "by_prefix"])
@@ -83,10 +87,8 @@ def add_argument(parser):
                         help="class-embedding source for the GCN head")
     parser.add_argument("--emb_model", type=str, default="openai/clip-vit-base-patch32",
                         help="HuggingFace CLIP model used when --embedding clip")
-    # parser.add_argument("--recompute_adj", type=str2bool, default=False,
-    #                     help="rebuild label-correlation adjacency from train_anno.json instead of custom_adj.pkl")
-    # parser.add_argument("--adj_smoothing", type=float, default=0.0,
-    #                     help="additive smoothing for co-occurrence when --recompute_adj")
+    parser.add_argument("--adj_smoothing", type=float, default=0.0,
+                        help="non-negative smoothing for labeled-only label co-occurrence")
 
     # loss
     parser.add_argument("--loss", type=str, default="asl", choices=["asl", "bce"], help="multi-label loss: asl or bce")
@@ -375,24 +377,92 @@ def build_model_from_args(args, inp, num_classes, adj_source=None):
                        pretrained=args.pretrained, t=args.gcn_t, adj_file=adj_source,
                        inp=inp, gcn_hidden=args.gcn_hidden, feature_dim=_FEAT.get(args.backbone, 2048))
 
-def _resolve_adj_source(args):
-    """Return the label-correlation adjacency source."""
-    if args.adj_file is None or not os.path.exists(args.adj_file):
-        print(f'[train] 重建 ML-GCN 标签相关性图')
-        anno_path = os.path.join(args.data_dir, "data", "train_anno.json")
-        from mlgcn.models import label_cooccurrence_from_annotations
-        P = label_cooccurrence_from_annotations(
-            anno_path, args.num_classes, smoothing=getattr(args, "adj_smoothing", 0.0))
-        print(f"[train] rebuilt label-correlation adjacency from {anno_path}")
-        import pickle as _pkl
-        out = os.path.join(args.data_dir, "custom_adj.pkl")
-        with open(out, "wb") as f:
-            _pkl.dump({"P": P}, f)
-        print(f"[train] saved rebuilt adjacency to {out}")
-        return P
+def _resolve_adj_source(args, labeled_dataset, *, save_files=True):
+    """Always rebuild from labeled data and save the graph in the dataset root."""
+    if args.variant != "gcn":
+        return None
+    if labeled_dataset.is_unlabeled or labeled_dataset.phase != "train":
+        raise ValueError("label-correlation graph requires a labeled training dataset")
+    if labeled_dataset.num_classes != args.num_classes:
+        raise ValueError("configured num_classes does not match the labeled dataset")
+    if not labeled_dataset.img_list:
+        raise ValueError("cannot build a label-correlation graph from an empty labeled subset")
+
+    from mlgcn.models import label_cooccurrence_from_annotations
+    records = sorted(
+        [{"file_name": item["file_name"], "labels": sorted({int(c) for c in item["labels"]})}
+         for item in labeled_dataset.img_list], key=lambda item: item["file_name"],
+    )
+    smoothing = getattr(args, "adj_smoothing", 0.0)
+    P = label_cooccurrence_from_annotations(records, args.num_classes, smoothing=smoothing)
+    print(f"[train] rebuilding label graph from {len(records)} labeled images")
+    class_names = [labeled_dataset.idx2cat[c] for c in range(args.num_classes)]
+    provenance = {"annotations": records, "num_classes": args.num_classes,
+                  "class_names": class_names, "smoothing": smoothing, "gcn_t": args.gcn_t}
+    fingerprint = hashlib.sha256(json.dumps(
+        provenance, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+    args.labeled_graph_fingerprint = fingerprint
+    # Retain legacy provenance and fingerprint the newly rebuilt matrix for checkpoints.
+    args.graph_fingerprint = hashlib.sha256(json.dumps(
+        {"P": P.tolist(), "num_classes": args.num_classes,
+         "class_names": class_names, "gcn_t": args.gcn_t},
+        sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    metadata = {"source": "labeled_dataset.img_list", "labeled_images": len(records),
+                "positive_counts": np.bincount(
+                    [c for item in records for c in item["labels"]],
+                    minlength=args.num_classes).tolist(),
+                "fingerprint": fingerprint, "graph_fingerprint": args.graph_fingerprint,
+                "num_classes": args.num_classes,
+                "class_names": class_names, "smoothing": smoothing, "gcn_t": args.gcn_t,
+                "labeled_ratio": labeled_dataset.labeled_ratio,
+                "split_mode": labeled_dataset.split_mode, "seed": labeled_dataset.seed}
+    if save_files:
+        save_path = os.path.abspath(os.fspath(labeled_dataset.data_dir))
+        os.makedirs(save_path, exist_ok=True)
+        graph_path = os.path.join(save_path, "custom_adj.pkl")
+        with open(graph_path, "wb") as handle:
+            pickle.dump({"P": P}, handle, protocol=4)
+        for name, content in (("labeled_adj_manifest.json", metadata), ("labeled_anno.json", records)):
+            with open(os.path.join(save_path, name), "w", encoding="utf-8") as handle:
+                json.dump(content, handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+        args.adj_file = graph_path
+        print(f"[train] saved labeled graph and its source annotations to {save_path}")
+    return P
+
+
+def _validate_checkpoint_graph(checkpoint, args, model=None):
+    """Verify the actual graph, with legacy labeled provenance as a fallback."""
+    if args.variant != "gcn":
+        return
+    saved_args = checkpoint.get("args", {})
+    if not isinstance(saved_args, dict):
+        saved_args = vars(saved_args) if saved_args is not None else {}
+    if saved_args.get("graph_fingerprint") is not None:
+        expected = getattr(args, "graph_fingerprint", None)
+        if expected is None or saved_args["graph_fingerprint"] != expected:
+            raise ValueError("checkpoint graph does not match the adjacency used by this training run")
     else:
-        print(f'[train] 使用已有ML-GCN标签相关性图')
-        return getattr(args, "adj_file", None)
+        expected = getattr(args, "labeled_graph_fingerprint", None)
+        if expected is None or saved_args.get("labeled_graph_fingerprint") != expected:
+            raise ValueError(
+                "checkpoint has no matching graph provenance; restart from pretrained "
+                "weights instead of resuming an old checkpoint"
+            )
+    if model is not None:
+        algorithm_state = checkpoint.get("algorithm", checkpoint)
+        expected_buffers = dict(model.named_buffers())
+        for weights_source in ("model", "ema_model"):
+            weights = algorithm_state.get(weights_source, {})
+            for name in ("A", "adj"):
+                current = expected_buffers.get(name)
+                saved = weights.get(name)
+                if (current is None or not isinstance(saved, torch.Tensor)
+                        or saved.shape != current.shape
+                        or not torch.equal(saved.detach().cpu(), current.detach().cpu())):
+                    raise ValueError(f"checkpoint {weights_source}.{name} does not match the current labeled graph")
 
 
 def build_optimizer(args, model):
@@ -480,9 +550,8 @@ def train(args):
         print(f"[metrics] tail classes from labeled split: {selected_text}")
 
         # --- model ---
-        # Rebuild the label-correlation adjacency from train annotations when requested
-        # (instead of a stale custom_adj.pkl), then build the model with the chosen embeddings.
-        adj_source = _resolve_adj_source(args)
+        # Use exactly the labeled dataset already selected by the loader, before sampling.
+        adj_source = _resolve_adj_source(args, lb_loader.dataset)
         model = build_model_from_args(args, inp, args.num_classes, adj_source=adj_source).to(device)
 
         print(f"[train] model={args.variant}/{args.backbone}, params={sum(p.numel() for p in model.parameters()):,}")
@@ -581,6 +650,7 @@ def train(args):
         resume_path = args.load_path if args.resume else None
         if resume_path and os.path.exists(resume_path):
             sd = torch.load(resume_path, map_location=device, weights_only=False)
+            _validate_checkpoint_graph(sd, args, model=algo.model)
             algo.load_state_dict(sd["algorithm"] if "algorithm" in sd else sd)
             opt.load_state_dict(sd["optimizer"])
             it = algo.it
@@ -668,6 +738,7 @@ def train(args):
         if os.path.exists(best_path):
             print("[train] loading best model for final eval")
             sd = torch.load(best_path, map_location=device, weights_only=False)
+            _validate_checkpoint_graph(sd, args, model=algo.model)
             algo.load_state_dict(sd["algorithm"])
         metrics, _, _ = algo.evaluate(
             val_loader, use_ema=args.eval_with_ema, eval_name="eval")

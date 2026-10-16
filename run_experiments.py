@@ -18,7 +18,7 @@ Usage
     python run_experiments.py --only C_ssl_mlgcn,C_ssl_mlgcn_oversample,D_ssl_mlgcn,D_ssl_mlgcn_oversample --out_csv results_oversample_summary.csv
     python run_experiments.py --only A_sup_mlgcn_bce,C_ssl_mlgcn,H_weak_sup_bce --out_csv bce_results_summary.csv
     python run_experiments.py --only D_ssl_mlgcn,E_ssl_gap_asl,F_ssl_gmp_asl --out_csv mlgcn_results_summary.csv
-    python run_experiments.py --only B_sup_mlgcn_asl,D_ssl_mlgcn,H_weak_sup_asl --out_csv asl_results_summary.csv
+    python run_experiments.py --only B_sup_mlgcn_asl,D_ssl_mlgcn,H_weak_sup_asl --out_csv multi_results_summary.csv
     python run_experiments.py --only D_ssl_mlgcn,I_tail_sampler --out_csv tail_sampler_results.csv
 """
 
@@ -51,6 +51,7 @@ def build_matrix():
         "lambda_u": 0.0, "lambda_e": 0.0, "use_ema_teacher": False,
         "save_name": "A_sup_mlgcn_bce",
     })
+
     M["B_sup_mlgcn_asl"] = ("Sup-only ML-GCN + ASL                    ", {
         "labeled_ratio": 1.0, "loss": "asl",
         "lambda_u": 0.0, "lambda_e": 0.0, "use_ema_teacher": False,
@@ -66,7 +67,7 @@ def build_matrix():
     })
 
     M["D_ssl_mlgcn"] = ("SSL FreeMatch+ML-GCN, ASL loss (full)    ", {
-        "save_name": "D_baseline"
+        "save_name": "D_baseline_v2",
     })
 
     M["I_tail_sampler"] = ("Tail baseline: rare-class sampler             ", {

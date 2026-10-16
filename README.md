@@ -74,10 +74,14 @@ free_mlgcn/
 ## 3. 核心机制（一句话版）
 
 1. **数据**：实体训练/验证/测试集约按 7:2:1 划分；训练集再按 `labeled_ratio` 隐藏部分标签，其余作为`无标签`子集。
-2. **模型**：ML-GCN 用 ResNet 提取特征，用标签相关性邻接矩阵（`custom_adj.pkl`）+ GloVe 词向量（`custom_glove_word2vec.pkl`）经 GCN 生成分类权重。
+2. **模型**：ML-GCN 用 ResNet 提取特征，每次训练都由本次 labeled 子集重新构造标签图，再结合 GloVe 词向量（`custom_glove_word2vec.pkl`）经 GCN 生成分类权重。
 3. **损失**：有标签用 ASL；无标签用"弱增强伪标签 vs 强增强预测"的一致性损失（BCE），并叠加 FreeMatch 熵正则。
 4. **阈值**：每类一个自适应阈值 `thresh[c] = time_p · (p_model[c] / max(p_model))`，由无标签置信度 EMA 自适应更新。
 5. **教师**：EMA teacher 生成更稳定的伪标签；评估时用 EMA 模型。
+
+GCN 每次训练都直接使用 `lb_loader.dataset.img_list` 重建标签图，只统计本次 labeled 子集；无论配置中的 `adj_file` 是否存在，都不读取旧图。新图覆盖保存在当前数据集根目录（`data_dir`）的 `custom_adj.pkl`，同时更新 `labeled_anno.json` 和 `labeled_adj_manifest.json`，并将运行时 `args.adj_file` 指向新图。改变标注比例、随机种子或切分方式后，生成的图和来源记录会随实际 labeled 子集更新。程序不修改 YAML 配置。
+
+图矩阵及参数的指纹随 checkpoint 保存，续训和加载最佳模型时核对实际图以及 student/EMA 的 `A`、`adj`。上一版 checkpoint 可继续使用其 labeled 来源指纹和图矩阵校验；缺少两种来源信息的旧 GCN checkpoint 需要重新训练。独立评估仍从 checkpoint 还原其历史图。
 
 ---
 

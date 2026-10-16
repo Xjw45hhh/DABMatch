@@ -38,10 +38,11 @@ from torch.nn import Parameter
 
 # 标签关系图构建，得到P -> [C, C]
 def label_cooccurrence_from_annotations(anno_path, num_classes, smoothing=0.0, self_loop=True):
-    """Rebuild the label-correlation matrix ``P`` directly from a train annotation file.
+    """Build ``P`` from selected annotation records or a legacy JSON file path.
 
-    ``anno_path`` points to a JSON list of ``{"file_name", "labels": [idx, ...]}`` (the same file
-    the data loader uses). The conditional probability is the ML-GCN convention:
+    Training must pass ``train_lb.img_list`` so hidden labels are never consulted.
+    A JSON path remains supported for standalone/full-supervision utilities.
+    The conditional probability is the ML-GCN convention:
 
         P[i, j] = P(label j present | label i present) = co_count(i, j) / count(i)
 
@@ -49,11 +50,17 @@ def label_cooccurrence_from_annotations(anno_path, num_classes, smoothing=0.0, s
     automatically (a label always co-occurs with itself). Optional additive ``smoothing`` avoids
     the 0/0 on very rare classes. Returns a numpy ``[C, C]`` float32 matrix of P values.
 
-    This lets you avoid relying on a stale, pre-generated ``custom_adj.pkl``: the correlation
-    graph is always derived from the actual training annotations.
+    No annotation files are opened when an in-memory record iterable is supplied.
     """
-    with open(anno_path, "r", encoding="utf-8") as f:
-        annos = json.load(f)
+    if num_classes <= 0:
+        raise ValueError("num_classes must be positive")
+    if not np.isfinite(smoothing) or smoothing < 0:
+        raise ValueError("adjacency smoothing must be finite and non-negative")
+    if isinstance(anno_path, (str, os.PathLike)):
+        with open(anno_path, "r", encoding="utf-8") as f:
+            annos = json.load(f)
+    else:
+        annos = anno_path
 
     co = np.zeros((num_classes, num_classes), dtype=np.float64)
     cnt = np.zeros((num_classes,), dtype=np.float64)
@@ -61,6 +68,8 @@ def label_cooccurrence_from_annotations(anno_path, num_classes, smoothing=0.0, s
         labels = sorted({int(x) for x in item["labels"]})
         if not labels:
             continue
+        if labels[0] < 0 or labels[-1] >= num_classes:
+            raise ValueError(f"class id outside [0, {num_classes}): {labels}")
         cnt[labels] += 1.0
         for i in labels:
             for j in labels:
