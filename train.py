@@ -29,7 +29,6 @@ import time
 
 import numpy as np
 import torch
-import torch.nn as nn
 import torch.backends.cudnn as cudnn
 import yaml
 from torch.utils.data import DataLoader
@@ -95,8 +94,11 @@ def add_argument(parser):
     parser.add_argument("--asl_gamma_neg", type=float, default=4.0)
     parser.add_argument("--asl_gamma_pos", type=float, default=0.0)
     parser.add_argument("--asl_clip", type=float, default=0.05)
-    parser.add_argument("--asl_soft_gamma_neg", type=float, default=2.0)
-    parser.add_argument("--asl_soft_gamma_pos", type=float, default=0.0)
+    # Retained for old configs/commands; consistency now always uses soft BCE.
+    parser.add_argument("--asl_soft_gamma_neg", type=float, default=2.0,
+                        help="legacy compatibility option; unused by soft BCE consistency")
+    parser.add_argument("--asl_soft_gamma_pos", type=float, default=0.0,
+                        help="legacy compatibility option; unused by soft BCE consistency")
 
     parser.add_argument("--use_class_balancing", type=str2bool, default=True)
     parser.add_argument("--oversample", type=str2bool, default=False,
@@ -377,6 +379,33 @@ def build_model_from_args(args, inp, num_classes, adj_source=None):
                        pretrained=args.pretrained, t=args.gcn_t, adj_file=adj_source,
                        inp=inp, gcn_hidden=args.gcn_hidden, feature_dim=_FEAT.get(args.backbone, 2048))
 
+
+def build_training_losses(args):
+    """Choose the supervised loss independently of soft-label BCE consistency."""
+    if args.loss == "asl":
+        criterion = build_loss(
+            "asl",
+            gamma_neg=args.asl_gamma_neg,
+            gamma_pos=args.asl_gamma_pos,
+            clip=args.asl_clip,
+            reduction="none",
+        )
+        consistency_criterion = build_loss(
+            "asl_soft",
+            gamma_neg=args.asl_soft_gamma_neg,
+            gamma_pos=args.asl_soft_gamma_pos,
+            # 必须 none
+            reduction="none",
+        )
+    elif args.loss == "bce":
+        criterion = build_loss("bce", reduction="none")
+        consistency_criterion = build_loss("bce", reduction="none")
+    else:
+        raise ValueError(f"Unsupported loss: {args.loss}")
+
+    return criterion, consistency_criterion
+
+
 def _resolve_adj_source(args, labeled_dataset, *, save_files=True):
     """Always rebuild from labeled data and save the graph in the dataset root."""
     if args.variant != "gcn":
@@ -557,53 +586,7 @@ def train(args):
         print(f"[train] model={args.variant}/{args.backbone}, params={sum(p.numel() for p in model.parameters()):,}")
 
         # --- losses ---
-        # criterion = build_loss(args.loss, gamma_neg=args.asl_gamma_neg,
-        #                        gamma_pos=args.asl_gamma_pos, clip=args.asl_clip, reduction="none")
-        # consistency_criterion = nn.BCEWithLogitsLoss(reduction="none")
-        if args.loss == "asl":
-            # --------------------------------------------------------
-            # 1. labeled: hard-label ASL
-            # target:{0,1}      shape: [B,C]
-            # --------------------------------------------------------
-            criterion = build_loss(
-                "asl",
-                gamma_neg=args.asl_gamma_neg,
-                gamma_pos=args.asl_gamma_pos,
-                clip=args.asl_clip,
-                # 必须 none
-                reduction="none",
-            )
-            # --------------------------------------------------------
-            # 2. unlabeled: soft pseudo-label ASL
-            # teacher target: probability in [0,1]
-            # output:[U,C]
-            # --------------------------------------------------------
-            consistency_criterion = build_loss(
-                "asl_soft",
-                gamma_neg=args.asl_soft_gamma_neg,
-                gamma_pos=args.asl_soft_gamma_pos,
-                # 必须 none
-                reduction="none",
-            )
-        elif args.loss == "bce":
-            # --------------------------------------------------------
-            # BCE supervised
-            criterion = build_loss(
-                "bce",
-                reduction="none",
-            )
-            # --------------------------------------------------------
-            # BCE unsupervised
-            # BCEWithLogits 同样允许 target 为 [0,1] 连续值，
-            # 所以可以直接用于 soft pseudo-label。
-            # --------------------------------------------------------
-            consistency_criterion = build_loss(
-                "bce",
-                reduction="none",
-            )
-
-        else:
-            raise ValueError(f"Unsupported loss: {args.loss}")
+        criterion, consistency_criterion = build_training_losses(args)
 
         print(
             f"[train] loss={args.loss} | "
@@ -663,8 +646,7 @@ def train(args):
             print(
                 f"[loss] ASL supervised: gamma_neg={args.asl_gamma_neg}, gamma_pos={args.asl_gamma_pos}, "
                 f"clip={args.asl_clip}")
-            print(f"[loss] ASL unsupervised: gamma_neg={args.asl_soft_gamma_neg}, "
-                  f"gamma_pos={args.asl_soft_gamma_pos}")
+        print("[loss] unsupervised: soft BCEWithLogits (float32, reduction=none)")
         print("[train] start training")
         has_ulb = len(ulb_loader.dataset) > 0 and args.lambda_u > 0
         for epoch in range(start_epoch, args.epochs):

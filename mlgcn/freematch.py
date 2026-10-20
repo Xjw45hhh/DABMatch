@@ -368,17 +368,26 @@ class FreeMatchMultiLabel:
     # ------------------------------------------------------------------ eval
     @torch.no_grad()
     def evaluate(self, loader, use_ema=True, threshold=0.5, eval_name="eval"):
-        """Compute multi-label metrics over a val/test loader."""
-        self.model.eval()
+        """Compute metrics, then restore the student and teacher's previous modes."""
+        student_was_training = self.model.training
+        teacher_was_training = (
+            self.ema_model.training if self.ema_model is not None else None
+        )
         eval_model = self.ema_model if (use_ema and self.ema_model is not None) else self.model
-        eval_model.eval()
         all_logits, all_targets = [], []
-        for batch in loader:
-            x, y = batch
-            x = x.to(self.device)
-            logits = eval_model(x)
-            all_logits.append(logits.detach().cpu().numpy())
-            all_targets.append(y.numpy())
+        try:
+            self.model.eval()
+            eval_model.eval()
+            for batch in loader:
+                x, y = batch
+                x = x.to(self.device)
+                logits = eval_model(x)
+                all_logits.append(logits.detach().cpu().numpy())
+                all_targets.append(y.numpy())
+        finally:
+            self.model.train(student_was_training)
+            if self.ema_model is not None:
+                self.ema_model.train(teacher_was_training)
 
         all_logits = np.concatenate(all_logits, axis=0)
         all_targets = np.concatenate(all_targets, axis=0)
@@ -413,7 +422,6 @@ class FreeMatchMultiLabel:
             metrics[f"{eval_name}/tail-precision"] = float(np.mean([
                 metrics[f"{eval_name}/per_class/{names[i]}/precision"] for i in tail_ids
             ]))
-        self.model.train()
         return metrics, all_logits, all_targets
 
     # ------------------------------------------------------------------ io
@@ -448,7 +456,7 @@ if __name__ == "__main__":
     model = build_model(15, backbone="resnet50", variant="gcn", pretrained=False,
                         adj_file=None, inp=None)
     algo = FreeMatchMultiLabel(model, 15, build_loss("asl", reduction="none"),
-                               build_loss("asl_soft", reduction="none"),
+                               build_loss("bce", reduction="none"),
                                device="cpu", use_ema_teacher=True)
     algo.num_train_iter = 1000
     x_lb = torch.randn(8, 3, 224, 224)
