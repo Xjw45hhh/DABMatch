@@ -35,31 +35,45 @@ def entropy_loss(mask, logits_s, prob_model, label_hist, fairness_weight=0.15,
     """
     Multi-label entropy regularizer (FreeMatch) — confidence + fairness terms.
 
-    All computation is forced to float32 to avoid AMP/float16 underflow → log(0) = NaN.
+    Keep [B, C] until the masked per-class means are computed. Classes without
+    selected entries are excluded from the relative-distribution fairness term.
+    All computation is forced to float32 for AMP stability.
     """
-    mask = mask.bool()
-    logits_s = logits_s[mask].float()
-    if logits_s.numel() == 0:
-        return torch.tensor(0.0, device=logits_s.device)
+    logits_s = logits_s.float()
+    mask = mask.to(device=logits_s.device, dtype=torch.bool)
+    if logits_s.ndim != 2 or mask.shape != logits_s.shape:
+        raise ValueError("mask and logits_s must have the same [B, C] shape")
+
+    prob_model = prob_model.detach().to(device=logits_s.device, dtype=torch.float32).reshape(-1)
+    label_hist = label_hist.detach().to(device=logits_s.device, dtype=torch.float32).reshape(-1)
+    if prob_model.numel() != logits_s.shape[1] or label_hist.numel() != logits_s.shape[1]:
+        raise ValueError("prob_model and label_hist must have one value per class")
+
+    mask_f = mask.float()                            # [B, C]
+    class_count = mask_f.sum(dim=0)                 # [C]
+    valid_class = class_count > 0                   # [C]
+    if not valid_class.any():
+        return logits_s.sum() * 0.0
 
     prob_s = torch.sigmoid(logits_s)
     prob_s = torch.clamp(prob_s, 1e-7, 1 - 1e-7)
 
-    # 1) Confidence loss: mean binary entropy of the masked predicted probabilities.
+    # 1) Confidence: average only the selected sample-class entries.
     binary_entropy = -(prob_s * torch.log(prob_s) + (1 - prob_s) * torch.log(1 - prob_s))
-    confidence_loss = binary_entropy.mean()
+    confidence_loss = (binary_entropy * mask_f).sum() / mask_f.sum().clamp_min(1.0)
 
-    # 2) Fairness loss: match the batch per-class mean prob to the historical label distribution.
-    hist_s = prob_s.mean(dim=0)
-    prob_model = prob_model.reshape(-1).float()
-    label_hist = label_hist.reshape(-1).float().clamp(min=1e-7)
+    # 2) Fairness: aggregate over B, retaining a separate statistic for each class.
+    hist_s = (prob_s * mask_f).sum(dim=0) / class_count.clamp_min(1.0)  # [C]
+    hist_s = hist_s[valid_class]
+    prob_model = prob_model[valid_class]
+    label_hist = label_hist[valid_class].clamp_min(1e-7)
 
     class_weight = (1.0 / label_hist).clamp(max=class_weight_max)  # capped so rare classes do not dominate
-    class_weight = class_weight / (class_weight.sum() + 1e-7)
+    class_weight = class_weight / class_weight.sum().clamp_min(1e-7)
 
-    hist_s_norm = hist_s / (hist_s.sum() + 1e-7)
+    hist_s_norm = hist_s / hist_s.sum().clamp_min(1e-7)
     hist_s_norm = hist_s_norm.clamp(min=1e-7)
-    prob_model_norm = prob_model / (prob_model.sum() + 1e-7)
+    prob_model_norm = prob_model / prob_model.sum().clamp_min(1e-7)
     prob_model_norm = prob_model_norm.clamp(min=1e-7)
 
     fairness_loss = -(class_weight * prob_model_norm * torch.log(hist_s_norm)).sum()
