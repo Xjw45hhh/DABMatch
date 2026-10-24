@@ -1,0 +1,168 @@
+# -*- coding: utf-8 -*-
+"""Positive/negative selection for semi-supervised multi-label training.
+
+The CAP-inspired mode uses labeled class frequencies and score quantiles:
+    tau_pos[c] = max(pos_floor, Q_c(1 - eta_pos * prior[c]))
+    tau_neg[c] = min(neg_ceiling, Q_c(eta_neg * (1 - prior[c])))
+Reference: Xie et al., Class-Distribution-Aware Pseudo-Labeling for
+Semi-Supervised Multi-Label Learning, NeurIPS 2023, Sec. 3.3.
+https://arxiv.org/abs/2305.02795
+
+The bounded score queue, confidence bounds and abstention gap are adaptations;
+this module does not reproduce CAP's whole-dataset, epoch-wise sorting procedure.
+"""
+import math
+
+import torch
+
+
+class DualThresholdSelector:
+    """Maintain two thresholds per class without accessing hidden labels.
+
+    ``positive_prior`` is the fraction of labeled *images* positive for each
+    class, not a frequency normalized across classes. ``fixed`` mode requires
+    no prior and is useful for an ablation of the distribution-aware thresholds.
+    """
+
+    def __init__(self, num_classes, mode="fixed", positive_threshold=0.95,
+                 negative_threshold=0.05, positive_fraction=0.5,
+                 negative_fraction=0.5, positive_prior=None, queue_size=2048,
+                 device="cpu"):
+        if not isinstance(num_classes, int) or num_classes < 1:
+            raise ValueError("num_classes must be a positive integer")
+        if mode not in ("cap", "fixed"):
+            raise ValueError("pseudo_threshold_mode must be 'cap' or 'fixed'")
+        if not (0.0 <= negative_threshold < 0.5 < positive_threshold <= 1.0):
+            raise ValueError("thresholds must satisfy 0 <= negative < 0.5 < positive <= 1")
+        if not (0.0 <= positive_fraction <= 1.0 and 0.0 <= negative_fraction <= 1.0):
+            raise ValueError("pseudo-label fractions must be in [0, 1]")
+        if not isinstance(queue_size, int) or queue_size < 1:
+            raise ValueError("pseudo_queue_size must be a positive integer")
+
+        self.num_classes = num_classes
+        self.mode = mode
+        self.positive_threshold = float(positive_threshold)
+        self.negative_threshold = float(negative_threshold)
+        self.positive_fraction = float(positive_fraction)
+        self.negative_fraction = float(negative_fraction)
+        self.queue_size = queue_size
+        self.device = torch.device(device)
+        self.positive_prior = None
+        if positive_prior is not None:
+            prior = torch.as_tensor(positive_prior, device=self.device, dtype=torch.float32)
+            if prior.shape != (num_classes,) or not torch.isfinite(prior).all():
+                raise ValueError("positive_prior must contain one finite frequency per class")
+            if ((prior < 0) | (prior > 1)).any():
+                raise ValueError("positive_prior frequencies must be in [0, 1]")
+            self.positive_prior = prior.detach().clone()
+        if mode == "cap" and self.positive_prior is None:
+            raise ValueError("CAP thresholds require class frequencies from the labeled subset")
+        self.probs_queue = torch.empty((0, num_classes), device=self.device, dtype=torch.float32)
+        self.num_updates = 0
+
+    def reset(self):
+        """Discard old score history, retaining configured labeled priors."""
+        self.probs_queue = self.probs_queue[:0].clone()
+        self.num_updates = 0
+
+    def _probabilities(self, probabilities):
+        probabilities = probabilities.detach().to(device=self.device, dtype=torch.float32)
+        if probabilities.ndim != 2 or probabilities.shape[1] != self.num_classes:
+            raise ValueError("teacher probabilities must have shape [U, num_classes]")
+        if not torch.isfinite(probabilities).all():
+            raise ValueError("teacher probabilities must be finite")
+        if ((probabilities < 0) | (probabilities > 1)).any():
+            raise ValueError("teacher probabilities must be in [0, 1]")
+        return probabilities
+
+    @torch.no_grad()
+    def update(self, probabilities):
+        """Keep the most recent weak-view teacher scores, bounded in memory."""
+        probabilities = self._probabilities(probabilities)
+        if probabilities.shape[0] == 0 or self.mode == "fixed":
+            return
+        self.probs_queue = torch.cat((self.probs_queue, probabilities), dim=0)[-self.queue_size:].clone()
+        self.num_updates += 1
+
+    def _quantile(self, quantiles):
+        """Exact empirical quantile per class, matching torch.quantile(linear)."""
+        # Do not interpolate across arbitrary histogram-bin edges: saturated
+        # scores in .991--.995 must not acquire a nonexistent .999 threshold.
+        ordered = self.probs_queue.sort(dim=0).values
+        rank = quantiles * (ordered.shape[0] - 1)
+        lower, upper = rank.floor().long(), rank.ceil().long()
+        columns = torch.arange(self.num_classes, device=self.device)
+        fraction = rank - lower.float()
+        return ordered[lower, columns] * (1.0 - fraction) + ordered[upper, columns] * fraction
+
+    @torch.no_grad()
+    def thresholds(self):
+        """Return ``(positive, negative)`` threshold vectors, both [C]."""
+        positive = torch.full((self.num_classes,), self.positive_threshold,
+                              device=self.device, dtype=torch.float32)
+        negative = torch.full((self.num_classes,), self.negative_threshold,
+                              device=self.device, dtype=torch.float32)
+        if self.mode == "cap" and self.probs_queue.shape[0]:
+            positive_q = 1.0 - self.positive_fraction * self.positive_prior
+            negative_q = self.negative_fraction * (1.0 - self.positive_prior)
+            positive = torch.maximum(positive, self._quantile(positive_q))
+            negative = torch.minimum(negative, self._quantile(negative_q))
+        return positive, negative
+
+    @torch.no_grad()
+    def select(self, probabilities):
+        """Select disjoint positive/negative entries; leave the middle unused."""
+        probabilities = self._probabilities(probabilities)
+        positive, negative = self.thresholds()
+        pos_mask = probabilities >= positive[None, :]
+        neg_mask = probabilities <= negative[None, :]
+        if self.mode == "cap":
+            pos_mask &= (self.positive_prior > 0)[None, :]
+            neg_mask &= (self.positive_prior < 1)[None, :]
+        if self.positive_fraction == 0:
+            pos_mask.zero_()
+        if self.negative_fraction == 0:
+            neg_mask.zero_()
+        return pos_mask, neg_mask
+
+    def state_dict(self):
+        return {
+            "version": 1, "mode": self.mode, "num_classes": self.num_classes,
+            "positive_threshold": self.positive_threshold,
+            "negative_threshold": self.negative_threshold,
+            "positive_fraction": self.positive_fraction,
+            "negative_fraction": self.negative_fraction,
+            "queue_size": self.queue_size,
+            "positive_prior": (
+                self.positive_prior.detach().cpu().clone() if self.positive_prior is not None else None
+            ),
+            "probs_queue": self.probs_queue.detach().cpu().clone(),
+            "num_updates": self.num_updates,
+        }
+
+    def load_state_dict(self, state):
+        """Resume only with matching selection settings and labeled frequencies."""
+        current = self.state_dict()
+        for key in ("version", "mode", "num_classes", "queue_size"):
+            if state.get(key) != current[key]:
+                raise ValueError(f"pseudo-label selector checkpoint mismatch: {key}")
+        for key in ("positive_threshold", "negative_threshold", "positive_fraction",
+                    "negative_fraction"):
+            if key not in state or not math.isclose(float(state[key]), current[key], rel_tol=1e-7):
+                raise ValueError(f"pseudo-label selector checkpoint mismatch: {key}")
+        prior = state.get("positive_prior")
+        if (prior is None) != (self.positive_prior is None):
+            raise ValueError("pseudo-label selector checkpoint mismatch: positive_prior")
+        if prior is not None:
+            prior = torch.as_tensor(prior, device=self.device, dtype=torch.float32)
+            if prior.shape != (self.num_classes,) or not torch.allclose(
+                    prior, self.positive_prior, rtol=1e-6, atol=1e-7):
+                raise ValueError("pseudo-label selector checkpoint mismatch: positive_prior")
+        queue = self._probabilities(state["probs_queue"])
+        if queue.shape[0] > self.queue_size:
+            raise ValueError("pseudo-label checkpoint queue exceeds configured capacity")
+        num_updates = state.get("num_updates", 0)
+        if not isinstance(num_updates, int) or num_updates < 0:
+            raise ValueError("invalid pseudo-label queue update count")
+        self.probs_queue = queue.clone()
+        self.num_updates = num_updates

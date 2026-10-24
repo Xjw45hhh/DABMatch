@@ -353,14 +353,18 @@ def _backbone(name, pretrained=True):
     if name not in BACKBONE_ARCHS:
         raise ValueError(f"Unsupported backbone '{name}'. Choose one of {BACKBONE_ARCHS}.")
     fn = getattr(models, name)
+    print(f"[models] initializing backbone={name}, pretrained={pretrained}", flush=True)
     # Use the modern torchvision `weights` API to avoid the `pretrained` deprecation.
     try:
-        if pretrained:
-            return fn(weights=f"IMAGENET1K_V1")
-        return fn(weights=None)
+        model = fn(weights="IMAGENET1K_V1" if pretrained else None)
     except TypeError:
         # Older torchvision fallback.
-        return fn(pretrained=pretrained)
+        model = fn(pretrained=pretrained)
+    if pretrained:
+        print(f"[models] loaded ImageNet pretrained weights: {name}/IMAGENET1K_V1", flush=True)
+    else:
+        print(f"[models] initialized {name} with random weights (pretrained=False)", flush=True)
+    return model
 
 
 def build_model(num_classes, backbone="resnet50", variant="gcn",

@@ -8,7 +8,7 @@ Pipeline
   * Load labeled / unlabeled (from the labeled pool with labels hidden) / validation / test data.
   * Build an ML-GCN (or plain ResNet baseline) model + GloVe class embeddings.
   * Build the loss (ASL by default, or BCE) + a per-element consistency loss.
-  * Wrap everything in FreeMatchMultiLabel (per-class threshold, EMA teacher, entropy reg).
+  * Wrap everything in FreeMatchMultiLabel (per-class dual thresholds, EMA teacher, entropy reg).
   * Train with AMP on a single GPU, evaluate validation mAP periodically, early-stop, then test
     the best checkpoint once.
 
@@ -113,18 +113,37 @@ def add_argument(parser):
     )
     parser.add_argument("--rare_class_quantile", type=float, default=0.25)
 
-    # ---- P1: pseudo-label thresholds / consistency weighting / entropy fairness ----
+    # Multi-label pseudo-label selection: independently select confident positives/negatives.
+    parser.add_argument("--pseudo_threshold_mode", type=str, default="cap", choices=["cap", "fixed"],
+                        help="CAP-inspired class-prior quantiles or fixed positive/negative thresholds")
+    parser.add_argument("--pseudo_pos_threshold", type=float, default=0.95,
+                        help="CAP positive-confidence floor, or fixed positive threshold")
+    parser.add_argument("--pseudo_neg_threshold", type=float, default=0.05,
+                        help="CAP negative-confidence ceiling, or fixed negative threshold")
+    parser.add_argument("--pseudo_pos_fraction", type=float, default=0.5,
+                        help="CAP positive selection budget as a fraction of the labeled class prior")
+    parser.add_argument("--pseudo_neg_fraction", type=float, default=0.5,
+                        help="CAP negative selection budget as a fraction of the labeled negative prior")
+    parser.add_argument("--pseudo_queue_size", type=int, default=2048,
+                        help="maximum recent teacher predictions for exact per-class CAP quantiles")
+
+    # Legacy single-threshold options: accepted for old configs, unused by the dual selector.
     parser.add_argument("--time_p_init", type=float, default=0.3,
-                        help="initial adaptive pseudo-label threshold (lower => more pseudo-labels)")
+                        help="legacy single-threshold initialization; unused by the dual selector")
     parser.add_argument("--thresh_q", type=float, default=0.7,
-                        help="quantile of unlabeled probs used to update the threshold")
+                        help="legacy single-threshold quantile; unused by the dual selector")
     parser.add_argument("--thresh_mod_min", type=float, default=0.15,
-                        help="lower clamp of the per-class threshold modulation p_model/max")
-    parser.add_argument("--thresh_lo", type=float, default=0.15)
-    parser.add_argument("--thresh_hi", type=float, default=0.85)
+                        help="legacy single-threshold modulation; unused by the dual selector")
+    parser.add_argument("--thresh_lo", type=float, default=0.15,
+                        help="legacy single-threshold bound; unused by the dual selector")
+    parser.add_argument("--thresh_hi", type=float, default=0.85,
+                        help="legacy single-threshold bound; unused by the dual selector")
     parser.add_argument("--clip_lo", type=float, default=0.4,
-                        help="lower clamp applied to time_p when clip_thresh is on")
-    parser.add_argument("--clip_hi", type=float, default=0.90)
+                        help="legacy time_p clipping bound; unused by the dual selector")
+    parser.add_argument("--clip_hi", type=float, default=0.90,
+                        help="legacy time_p clipping bound; unused by the dual selector")
+
+    # Consistency weighting / entropy fairness.
     parser.add_argument("--conf_pow", type=float, default=2.0,
                         help="confidence exponent for soft-weighting the unlabeled loss (0 = hard mask)")
     parser.add_argument("--unsup_class_balance", type=str2bool, default=True,
@@ -143,8 +162,10 @@ def add_argument(parser):
     parser.add_argument("--use_ema_teacher", type=str2bool, default=True)
     parser.add_argument("--eval_with_ema", type=str2bool, default=True,
                         help="evaluate/select checkpoints with EMA weights instead of student weights")
-    parser.add_argument("--use_quantile", type=str2bool, default=True)
-    parser.add_argument("--clip_thresh", type=str2bool, default=True)
+    parser.add_argument("--use_quantile", type=str2bool, default=True,
+                        help="legacy single-threshold option; unused by the dual selector")
+    parser.add_argument("--clip_thresh", type=str2bool, default=True,
+                        help="legacy single-threshold option; unused by the dual selector")
     parser.add_argument("--lambda_u", type=float, default=1.0)
     parser.add_argument("--lambda_e", type=float, default=0.02)
     parser.add_argument("--asl_warmup_ratio", type=float, default=0.03)
@@ -390,13 +411,14 @@ def build_training_losses(args):
             clip=args.asl_clip,
             reduction="none",
         )
-        consistency_criterion = build_loss(
-            "asl_soft",
-            gamma_neg=args.asl_soft_gamma_neg,
-            gamma_pos=args.asl_soft_gamma_pos,
-            # 必须 none
-            reduction="none",
-        )
+        # consistency_criterion = build_loss(
+        #     "asl_soft",
+        #     gamma_neg=args.asl_soft_gamma_neg,
+        #     gamma_pos=args.asl_soft_gamma_pos,
+        #     # 必须 none
+        #     reduction="none",
+        # )
+        consistency_criterion = build_loss("bce", reduction="none")
     elif args.loss == "bce":
         criterion = build_loss("bce", reduction="none")
         consistency_criterion = build_loss("bce", reduction="none")
@@ -602,6 +624,13 @@ def train(args):
             clip_thresh=args.clip_thresh, lambda_u=args.lambda_u, lambda_e=args.lambda_e,
             use_class_balancing=args.use_class_balancing, asl_warmup_ratio=args.asl_warmup_ratio,
             label_counts=label_counts, cb_beta=args.cb_beta,
+            labeled_size=len(lb_loader.dataset),
+            pseudo_threshold_mode=args.pseudo_threshold_mode,
+            pseudo_pos_threshold=args.pseudo_pos_threshold,
+            pseudo_neg_threshold=args.pseudo_neg_threshold,
+            pseudo_pos_fraction=args.pseudo_pos_fraction,
+            pseudo_neg_fraction=args.pseudo_neg_fraction,
+            pseudo_queue_size=args.pseudo_queue_size,
             time_p_init=args.time_p_init,
             thresh_q=args.thresh_q, thresh_mod_min=args.thresh_mod_min,
             thresh_lo=args.thresh_lo, thresh_hi=args.thresh_hi,
@@ -614,7 +643,12 @@ def train(args):
         algo.class_names = class_names
         algo.rare_class_ids = rare_ids
         algo.num_train_iter = args.num_train_iter or (args.epochs * len(lb_loader))
-        print(f"[train] thresh_q={algo.thresh_q}")
+        print(
+            f"[pseudo] mode={args.pseudo_threshold_mode} "
+            f"pos_fraction={args.pseudo_pos_fraction} neg_fraction={args.pseudo_neg_fraction} "
+            f"pos_confidence={args.pseudo_pos_threshold} neg_confidence={args.pseudo_neg_threshold} "
+            f"queue_size={args.pseudo_queue_size}"
+        )
 
         # --- optimizer / scheduler ---
         opt, sched = build_optimizer(args, model)
@@ -686,6 +720,11 @@ def train(args):
                     print(f"[train] epoch {epoch} it {it} "
                           f"| sup {log_dict['sup_loss']:.4f} unsup {log_dict['unsup_loss']:.4f} "
                           f"ent {log_dict['ent_loss']:.4f} util {log_dict['util_ratio']:.3f} "
+                          f"util_pos {log_dict.get('util_pos_ratio', 0.0):.3f} "
+                          f"util_neg {log_dict.get('util_neg_ratio', 0.0):.3f} "
+                          f"util_ignore {log_dict.get('util_ignore_ratio', 0.0):.3f} "
+                          f"tau_pos {log_dict.get('pseudo_pos_threshold_mean', 0.0):.3f} "
+                          f"tau_neg {log_dict.get('pseudo_neg_threshold_mean', 0.0):.3f} "
                           f"lr {opt.param_groups[0]['lr']:.5f}")
 
                 # eval + early stopping

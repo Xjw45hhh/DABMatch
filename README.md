@@ -75,9 +75,13 @@ free_mlgcn/
 
 1. **数据**：实体训练/验证/测试集约按 7:2:1 划分；训练集再按 `labeled_ratio` 隐藏部分标签，其余作为`无标签`子集。
 2. **模型**：ML-GCN 用 ResNet 提取特征，每次训练都由本次 labeled 子集重新构造标签图，再结合 GloVe 词向量（`custom_glove_word2vec.pkl`）经 GCN 生成分类权重。
-3. **损失**：有标签用 ASL；无标签用"弱增强伪标签 vs 强增强预测"的一致性损失（BCE），并叠加 FreeMatch 熵正则。
-4. **阈值**：每类一个自适应阈值 `thresh[c] = time_p · (p_model[c] / max(p_model))`，由无标签置信度 EMA 自适应更新。
-5. **教师**：EMA teacher 生成更稳定的伪标签；评估时用 EMA 模型。
+3. **损失**：有标签可选 ASL/BCE；无标签统一用弱增强伪标签与强增强预测之间的 soft BCE（float32、逐元素计算），并叠加 FreeMatch 熵正则。固定教师软目标时，soft BCE 与逐类 Bernoulli KL 对学生的梯度相同。
+4. **阈值**：训练默认使用 CAP 启发的逐类正/负双阈值。只从 labeled 子集估计类别频率，用最近 2048 条无标签教师预测计算逐类分位数；`p >= tau_pos[c]` 选正标签，`p <= tau_neg[c]` 选负标签，中间区域忽略。默认另限制 `tau_pos >= 0.95`、`tau_neg <= 0.05`，支持 `pseudo_threshold_mode: fixed` 做固定双阈值对照。
+5. **教师**：训练迭代中 EMA teacher 使用 `train()`；周期验证时临时切换为 `eval()`，结束后恢复学生和教师各自原来的模式，使本轮剩余迭代继续使用训练状态。验证异常时也会恢复模式。
+
+默认 `hard_label: False`，软伪标签为 `sigmoid(teacher_logits / T)`，选择掩码使用未加温度的概率；设为 `True` 时正目标为 1、负目标为 0。无监督损失对正、负两侧分别归一化后求平均；负侧用 `(1-p)^conf_pow` 加权，类别平衡只应用于正侧。旧 `asl_soft_gamma_neg/pos` 仅兼容读取，旧单侧阈值参数不再控制伪标签选择。训练双阈值不改变验证/测试的决策阈值。
+
+阈值公式、参数解释、论文来源和复现实验命令见 [双阈值伪标签说明](docs/09_双阈值伪标签.md)。这是结合现有 FreeMatch 训练框架的 CAP 启发适配，包含在线分布估计和保守边界，并非原版 CAP 的完整复现。
 
 GCN 每次训练都直接使用 `lb_loader.dataset.img_list` 重建标签图，只统计本次 labeled 子集；无论配置中的 `adj_file` 是否存在，都不读取旧图。新图覆盖保存在当前数据集根目录（`data_dir`）的 `custom_adj.pkl`，同时更新 `labeled_anno.json` 和 `labeled_adj_manifest.json`，并将运行时 `args.adj_file` 指向新图。改变标注比例、随机种子或切分方式后，生成的图和来源记录会随实际 labeled 子集更新。程序不修改 YAML 配置。
 

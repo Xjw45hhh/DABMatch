@@ -18,8 +18,8 @@ loss: "asl"
 asl_gamma_neg: 4.0
 asl_gamma_pos: 0.0
 asl_clip: 0.05
-asl_soft_gamma_neg: 2.0
-asl_soft_gamma_pos: 0.0
+asl_soft_gamma_neg: 2.0  # 旧配置兼容参数；无监督一致性固定使用 soft BCE，不再使用 soft ASL
+asl_soft_gamma_pos: 0.0  # 旧配置兼容参数，不影响当前一致性损失
 asl_warmup_ratio: 0.03
 
 lambda_u: 1.0     #无标签一致性损失 \(L_{unsup}\) 的权重。
@@ -29,23 +29,36 @@ ema_m: 0.999
 use_ema_teacher: True  # 是否用EMA模型生成无标签伪标签
 eval_with_ema: True    # 是否用EMA模型验证、测试和选择best.pth
 
-# ---- P1: relaxed pseudo-label thresholds / consistency weighting / entropy fairness ----
+# ---- 多标签双阈值选择：p >= 正阈值为正，p <= 负阈值为负，中间忽略 ----
+# cap：受 CAP 的类别先验感知方法启发；以 labeled 子集的正/负先验确定每类选择预算，
+# 再从有界的近期教师预测队列计算每类精确分位数。另加置信边界，避免低质量伪标签通过。
+# fixed：只使用以下固定正/负阈值，便于消融。两种模式均在每个类别独立选择。
+pseudo_threshold_mode: "cap"
+pseudo_pos_threshold: 0.95  # cap 正阈值下界；fixed 正阈值
+pseudo_neg_threshold: 0.05  # cap 负阈值上界；fixed 负阈值
+pseudo_pos_fraction: 0.5    # cap 正类预算 = 该类 labeled 正先验 × 此比例
+pseudo_neg_fraction: 0.5    # cap 负类预算 = 该类 labeled 负先验 × 此比例
+pseudo_queue_size: 2048    # 保存最近 2048 个无标签教师预测，用于精确分位数
+
+# ---- 一致性目标/软权重与公平性正则 ----
 hard_label: False
 T: 0.5
-ema_p: 0.999              # EMA 动量，默认 0.999
-time_p_init: 0.3          # 初始自适应阈值（越低 → 越多伪标签通过）
-use_quantile: True
-thresh_q: 0.75            # 阈值更新的分位数（原 0.9 → 0.7，放宽）
-thresh_mod_min: 0.15      # 阈值调制因子的下限（原 0.25 → 0.15）
-thresh_lo: 0.15           # 阈值下界（原 0.25 → 0.15）
-thresh_hi: 0.85           # 阈值上界（原 0.90 → 0.85）
-clip_thresh: True
-clip_lo: 0.4              # time_p 的 EMA 裁剪下界（原 0.6 → 0.4）
-clip_hi: 0.90             # time_p 的 EMA 上界
-conf_pow: 2.0             # 无标签一致性损失的置信度软权重指数（0 = 退回二值掩码）
-unsup_class_balance: true # 伪标签的尾部感知重加权（补偿置信度加权对稀有类的抑制）
-fairness_weight: 0.15     # 熵正则公平项权重（原 0.05 → 0.15）
+ema_p: 0.999              # 概率统计/公平性状态的 EMA 动量
+conf_pow: 2.0             # 一致性置信度软权重指数，正负伪标签均使用各自置信度
+unsup_class_balance: true # 伪标签的尾部感知重加权
+fairness_weight: 0.15     # 熵正则公平项权重
 fairness_class_weight_max: 20.0
+
+# 以下单阈值参数仅为兼容旧命令/配置保留，不参与新的双阈值选择。
+time_p_init: 0.3
+use_quantile: True
+thresh_q: 0.75
+thresh_mod_min: 0.15
+thresh_lo: 0.15
+thresh_hi: 0.85
+clip_thresh: True
+clip_lo: 0.4
+clip_hi: 0.90
 
 img_size: 448
 batch_size: 8

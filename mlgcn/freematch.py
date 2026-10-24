@@ -4,14 +4,15 @@ FreeMatch (Microsoft Semi-supervised-learning / USB) adapted to multi-label clas
 
 References:
   - FreeMatch: https://github.com/microsoft/Semi-supervised-learning.git  (semilearn.algorithms.freematch)
+  - CAP (NeurIPS 2023): https://arxiv.org/abs/2305.02795 (class-wise positive/negative selection)
   - Adapted from the prior working implementation in
     D:\\freematch_mlgcn\\semilearn\\algorithms\\freematch_mlgcn\\.
 
 What FreeMatch does and how it is adapted for multi-label
 ----------------------------------------------------------
-  1. A *self-adaptive per-class threshold* replaces the fixed 0.5 (or class-balancing) threshold.
-     For multi-label we keep one threshold per class (each (sample, class) pair is decided
-     independently) rather than using the per-sample max (which would always be ~1.0).
+  1. Two thresholds per class select positive and negative pseudo-labels separately.
+     The interval between the thresholds is ignored. Training uses CAP-inspired
+     labeled-frequency quantiles, estimated from a bounded recent-score queue.
   2. Pseudo-labels are generated on a weakly-augmented unlabeled view (via an EMA teacher by
      default) and enforced on a strongly-augmented view with a masked consistency loss.
   3. An entropy regularizer (confidence + fairness terms) sharpens model prediction and prevents
@@ -28,6 +29,7 @@ import torch
 import torch.nn as nn
 
 from .metrics import compute_logit_stats, compute_metrics
+from .pseudo_label import DualThresholdSelector
 
 
 def entropy_loss(mask, logits_s, prob_model, label_hist, fairness_weight=0.15,
@@ -94,7 +96,10 @@ class FreeMatchMultiLabel:
                  clip_lo=0.4, clip_hi=0.90,
                  conf_pow=2.0, unsup_class_balance=True,
                  fairness_weight=0.15, fairness_class_weight_max=20.0,
-                 device="cuda", use_amp=False, logger=print):
+                 device="cuda", use_amp=False, logger=print,
+                 pseudo_threshold_mode="fixed", pseudo_pos_threshold=0.95,
+                 pseudo_neg_threshold=0.05, pseudo_pos_fraction=0.5,
+                 pseudo_neg_fraction=0.5, pseudo_queue_size=2048, labeled_size=None):
         self.model = model
         self.ema_model = copy.deepcopy(model)
         self.num_classes = num_classes
@@ -111,6 +116,10 @@ class FreeMatchMultiLabel:
             )
 
         self.T = T
+        if not np.isfinite(T) or T <= 0:
+            raise ValueError("pseudo-label temperature T must be finite and positive")
+        if not np.isfinite(conf_pow) or conf_pow < 0:
+            raise ValueError("conf_pow must be finite and non-negative")
         self.use_hard_label = hard_label
         self.ema_p = ema_p  # threshold EMA momentum
         self.ema_m = ema_m  # weight EMA momentum
@@ -118,7 +127,8 @@ class FreeMatchMultiLabel:
         self.use_quantile = use_quantile
         self.clip_thresh = clip_thresh
 
-        # ---- P1-1: relaxed / configurable pseudo-label thresholds ----
+        # Legacy FreeMatch statistics remain for entropy regularization and old
+        # checkpoints. They no longer decide which pseudo-label entries are used.
         self.thresh_q = thresh_q  # quantile of unlabeled probs used to update time_p
         self.thresh_mod_min = thresh_mod_min
         self.thresh_lo = thresh_lo
@@ -157,6 +167,18 @@ class FreeMatchMultiLabel:
         self.time_p = torch.tensor(time_p_init, device=device)
         self.it = 0
 
+        positive_prior = None
+        if labeled_size is not None:
+            if label_counts is None or labeled_size <= 0:
+                raise ValueError("labeled_size must be positive and accompanied by label_counts")
+            positive_prior = self.label_counts / float(labeled_size)
+        self.pseudo_selector = DualThresholdSelector(
+            num_classes, mode=pseudo_threshold_mode,
+            positive_threshold=pseudo_pos_threshold, negative_threshold=pseudo_neg_threshold,
+            positive_fraction=pseudo_pos_fraction, negative_fraction=pseudo_neg_fraction,
+            positive_prior=positive_prior, queue_size=pseudo_queue_size, device=device,
+        )
+
     # ------------------------------------------------------------------ utils
     def _to_device(self, *tensors):
         return [t.to(self.device) for t in tensors]
@@ -182,17 +204,16 @@ class FreeMatchMultiLabel:
         self.criterion.set_progress(progress)
 
     def _per_class_threshold(self):
-        """per_class_thresh[c] = time_p * (p_model[c] / max(p_model)), clamped."""
-        mod = self.p_model / self.p_model.max()         # [C]
+        """Compatibility accessor for the positive half of the new thresholds."""
+        return self.pseudo_selector.thresholds()[0]
 
-        # 改后（更低阈值 → 更多伪标签通过）
-        mod = torch.clamp(mod, self.thresh_mod_min, 1.0)  # 0.25 → 0.15
-        thresh = torch.clamp(self.time_p * mod, self.thresh_lo, self.thresh_hi)  # 0.25/0.90 → 0.15/0.85
-        return thresh           # [C]
+    def _per_class_thresholds(self):
+        return self.pseudo_selector.thresholds()
 
     @torch.no_grad()
     def _update_threshold(self, probs_ulb):
-        """EMA-update time_p, p_model and label_hist from unlabeled probabilities [U, C]."""
+        """Update the dual-threshold score queue and legacy entropy statistics."""
+        self.pseudo_selector.update(probs_ulb)
         max_probs = probs_ulb.max(dim=-1)[0]
         if self.use_quantile:
             flat = probs_ulb.flatten().float()
@@ -274,6 +295,29 @@ class FreeMatchMultiLabel:
         weight = self._target_weight(y_lb)
         return (per_elem * weight).sum() / weight.sum().clamp(min=1.0)
 
+    def _pseudo_label_loss(self, logits_s, pseudo_targets, probs_w, pos_mask, neg_mask):
+        """Balance selected signs so numerous negatives cannot swamp positives.
+
+        Confidence is p for selected positives and 1-p for selected negatives.
+        Each non-empty sign contributes one weighted mean. Class balancing is
+        applied only to positive entries; it must not amplify rare-class negatives.
+        """
+        per_elem = self.consistency_criterion(logits_s, pseudo_targets)
+        if per_elem.ndim == 0 or per_elem.shape != pseudo_targets.shape:
+            raise RuntimeError("Consistency criterion must return an unreduced [U, C] loss")
+        probabilities = probs_w.detach().float()
+        pos_weight = pos_mask.float() * probabilities.pow(self.conf_pow)
+        neg_weight = neg_mask.float() * (1.0 - probabilities).pow(self.conf_pow)
+        if self.unsup_class_balance:
+            pos_weight = pos_weight * self._class_balancing_weight().unsqueeze(0)
+
+        pos_mass, neg_mass = pos_weight.sum(), neg_weight.sum()
+        positive_loss = (per_elem * pos_weight).sum() / pos_mass.clamp_min(1e-7)
+        negative_loss = (per_elem * neg_weight).sum() / neg_mass.clamp_min(1e-7)
+        active_sides = (pos_mass > 0).float() + (neg_mass > 0).float()
+        loss = (positive_loss + negative_loss) / active_sides.clamp_min(1.0)
+        return loss, positive_loss, negative_loss
+
     def sup_train_step(self, x_lb, y_lb):
         """Supervised-only step (used for full-supervision baselines / no-unlabeled runs).
         Compatible with:ASL     BCE
@@ -287,7 +331,10 @@ class FreeMatchMultiLabel:
             logits_x_lb = self.model(x_lb)
             sup_loss = self._sup_loss(logits_x_lb, y_lb)
         return {"sup_loss": sup_loss.item(), "unsup_loss": 0.0,
-                "ent_loss": 0.0, "total_loss": sup_loss.item(), "util_ratio": 0.0}, sup_loss
+                "ent_loss": 0.0, "total_loss": sup_loss.item(), "util_ratio": 0.0,
+                "util_pos_ratio": 0.0, "util_neg_ratio": 0.0, "util_ignore_ratio": 1.0,
+                "pseudo_pos_threshold_mean": self._per_class_thresholds()[0].mean().item(),
+                "pseudo_neg_threshold_mean": self._per_class_thresholds()[1].mean().item()}, sup_loss
 
     def train_step(self, x_lb, y_lb, x_ulb_w, x_ulb_s):
         """
@@ -322,42 +369,19 @@ class FreeMatchMultiLabel:
                 probs_x_ulb_w = torch.sigmoid(logits_x_ulb_w.float())       # [U, C]
                 self._update_threshold(probs_x_ulb_w)
 
-                thresh = self._per_class_threshold()  # [C]
-                mask = probs_x_ulb_w > thresh.unsqueeze(0)  # [U, C] bool
+                pos_mask, neg_mask = self.pseudo_selector.select(probs_x_ulb_w)
+                mask = pos_mask | neg_mask
                 if self.use_hard_label:
-                    pseudo_label = (probs_x_ulb_w > thresh.unsqueeze(0)).float()
+                    # Selected negative entries must have target 0, not 1.
+                    pseudo_label = pos_mask.float()
                 else:
                     pseudo_label = torch.sigmoid(logits_x_ulb_w.float() / self.T)  # [U, C] sharpened soft labels
                     pseudo_label = pseudo_label.clamp(1e-6,1.0 - 1e-6)
                 pseudo_label = pseudo_label.float()
 
-            # ---- unsupervised consistency loss (masked) ----
-            per_elem_unsup = self.consistency_criterion(logits_x_ulb_s, pseudo_label)  # [U, C]
-
-            if per_elem_unsup.ndim == 0:
-                raise RuntimeError("Consistency criterion must use reduction='none'.")
-            if per_elem_unsup.shape != pseudo_label.shape:
-                raise RuntimeError(f"Consistency loss shape mismatch: {tuple(per_elem_unsup.shape)} vs {tuple(pseudo_label.shape)}")
-
-            # 无标签一致性用置信度软权重
-            # if mask.sum() > 0:
-            #     unsup_loss = (per_elem_unsup * mask.float()).sum() / mask.float().sum()
-            # else:
-            #     unsup_loss = torch.tensor(0.0, device=x_ulb_s.device)
-
-            if mask.sum() > 0:
-                # P1-2: keep only above-threshold entries, then weight them softly.
-                w_u = mask.float()
-                if self.conf_pow > 0:
-                    # Down-weight low-confidence pseudo-labels (they are the noisy ones).
-                    w_u = w_u * probs_x_ulb_w.float().pow(self.conf_pow)
-                if self.unsup_class_balance:
-                    # Confidence weighting alone would further suppress rare classes (they are
-                    # less confident), so compensate with the effective-number class weights.
-                    w_u = w_u * self._class_balancing_weight().unsqueeze(0)
-                unsup_loss = (per_elem_unsup * w_u).sum() / w_u.sum().clamp(min=1e-7)
-            else:
-                unsup_loss = torch.tensor(0.0, device=x_ulb_s.device)
+            unsup_loss, unsup_pos_loss, unsup_neg_loss = self._pseudo_label_loss(
+                logits_x_ulb_s, pseudo_label, probs_x_ulb_w, pos_mask, neg_mask,
+            )
 
             # ---- entropy regularizer ----
             if mask.sum() > 0:
@@ -376,7 +400,14 @@ class FreeMatchMultiLabel:
             "unsup_loss": unsup_loss.item(),
             "ent_loss": ent_loss.item(),
             "total_loss": total_loss.item(),
-            "util_ratio": mask.float().mean().item() if mask is not None else 0.0,
+            "util_ratio": mask.float().mean().item(),
+            "util_pos_ratio": pos_mask.float().mean().item(),
+            "util_neg_ratio": neg_mask.float().mean().item(),
+            "util_ignore_ratio": (~mask).float().mean().item(),
+            "unsup_pos_loss": unsup_pos_loss.item(),
+            "unsup_neg_loss": unsup_neg_loss.item(),
+            "pseudo_pos_threshold_mean": self._per_class_thresholds()[0].mean().item(),
+            "pseudo_neg_threshold_mean": self._per_class_thresholds()[1].mean().item(),
         }, total_loss
 
     # ------------------------------------------------------------------ eval
@@ -449,10 +480,16 @@ class FreeMatchMultiLabel:
             "p_model": self.p_model.cpu(),
             "label_hist": self.label_hist.cpu(),
             "time_p": self.time_p.cpu(),
+            "pseudo_selector": self.pseudo_selector.state_dict(),
             "it": self.it,
         }
 
     def load_state_dict(self, sd):
+        if "pseudo_selector" in sd:
+            self.pseudo_selector.load_state_dict(sd["pseudo_selector"])
+        else:
+            self.pseudo_selector.reset()
+            self.log("[train] legacy checkpoint has no dual-threshold history; initializing a fresh selector")
         self.model.load_state_dict(sd["model"])
         self.ema_model.load_state_dict(sd["ema_model"])
         self.p_model = sd["p_model"].to(self.device)
