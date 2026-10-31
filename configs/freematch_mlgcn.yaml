@@ -87,8 +87,9 @@ use_class_balancing: True
 # P0-2 稀有类过采样
 oversample: False
 
-# 用于验证和测试中的尾类指标；只统计有标签训练子集
-rare_class_ids: []
+# 固定原数据集的尾类：container、door、person、rescue equipment。
+# 原数据集与扩充数据集使用相同类别计算验证/测试尾类指标；[] 可恢复自动选择。
+rare_class_ids: [2, 3, 9, 11]
 rare_class_quantile: 0.25
 
 save_dir: "outputs"

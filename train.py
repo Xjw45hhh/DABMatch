@@ -598,7 +598,8 @@ def train(args):
         selected_text = ", ".join(
             f"{item['name']}[{item['id']}]={item['count']}" for item in selected_rare
         ) or "none"
-        print(f"[metrics] tail classes from labeled split: {selected_text}")
+        tail_source = "fixed class IDs" if args.rare_class_ids else "labeled-split quantile"
+        print(f"[metrics] tail classes ({tail_source}; current labeled counts): {selected_text}")
 
         # --- model ---
         # Use exactly the labeled dataset already selected by the loader, before sampling.
