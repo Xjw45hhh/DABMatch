@@ -95,3 +95,4 @@ rare_class_quantile: 0.25
 save_dir: "outputs"
 save_name: "freematch_mlgcn"
 seed: 42
+deterministic: True  # 严格确定性；不支持的非确定性算子会直接报错

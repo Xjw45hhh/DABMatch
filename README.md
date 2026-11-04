@@ -89,6 +89,27 @@ GCN 每次训练都直接使用 `lb_loader.dataset.img_list` 重建标签图，�
 
 图矩阵及参数的指纹随 checkpoint 保存，续训和加载最佳模型时核对实际图以及 student/EMA 的 `A`、`adj`。上一版 checkpoint 可继续使用其 labeled 来源指纹和图矩阵校验；缺少两种来源信息的旧 GCN checkpoint 需要重新训练。独立评估仍从 checkpoint 还原其历史图。
 
+训练默认启用 `deterministic: True`：关闭 cuDNN 算法测速，要求 PyTorch 使用确定性算子，
+并在 CUDA 初始化前设置 `CUBLAS_WORKSPACE_CONFIG=:4096:8`（已有环境值优先）。
+ML-GCN/GMP 的全局最大池化使用空间最大值归约，保留有限输入下首个最大值的梯度规则，
+避开 `adaptive_max_pool2d_backward_cuda` 的确定性限制；输出形状和 checkpoint 参数键保持兼容。
+有标签、无标签、验证、测试加载器各自使用独立生成器；数据 worker 同步设置 Python、
+NumPy 种子，稀有类过采样也有独立的采样生成器。数据增强仍随批次变化，相同环境与
+相同执行过程下的重复运行会复用同一随机序列。
+
+每次训练在运行目录写入 `reproducibility.json`，记录软件/硬件环境、随机种子、确定性
+设置，以及各子集的成员和顺序指纹。比较两次实验时请使用不同 `save_name` 保留各自记录。
+固定种子时，还需保持数据内容及标注顺序、模型与预训练权重、batch、worker 数量、AMP
+和软件版本一致；跨硬件/版本不保证逐位相同，当前断点续训也不保证与不间断训练逐步一致。
+独立生成器会改变旧版的批次随机序列，因此同一个 seed 的新版结果可能不同于旧版；
+比较不同方法时应统一使用修改后的训练实现。
+
+严格模式可能降低运行速度，遇到没有确定性实现的算子会报错。需要速度优先时可显式关闭：
+
+```bash
+python train.py --c configs/freematch_mlgcn.yaml --deterministic false
+```
+
 ---
 
 ## 4. 支持的实验与配置

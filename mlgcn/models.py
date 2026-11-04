@@ -220,6 +220,18 @@ class GraphConvolution(nn.Module):
         return output
 
 
+class GlobalMaxPool2d(nn.Module):
+    """Global max with first-maximum gradients and deterministic CUDA backward.
+
+    AdaptiveMaxPool2d(1) has no deterministic CUDA backward in some PyTorch
+    versions. Reducing over the flattened spatial dimensions preserves its
+    finite-input values, tie-breaking, output shape, and parameter-free state.
+    """
+
+    def forward(self, x):
+        return x.flatten(start_dim=-2).max(dim=-1, keepdim=True).values.unsqueeze(-1)
+
+
 class GCNResnet(nn.Module):
     """ML-GCN: ResNet backbone -> GMP -> matmul(label graph features)."""
 
@@ -235,7 +247,7 @@ class GCNResnet(nn.Module):
         # ML-GCN paper uses global max pooling (GMP).
         if inp is not None:
             in_channel = inp.shape[1]
-        self.pooling = nn.AdaptiveMaxPool2d(1) if pooling == "max" else nn.AdaptiveAvgPool2d(1)
+        self.pooling = GlobalMaxPool2d() if pooling == "max" else nn.AdaptiveAvgPool2d(1)
 
         self.gc1 = GraphConvolution(in_channel, gcn_hidden)  # 300 -> 1024
         self.gc2 = GraphConvolution(gcn_hidden, feature_dim)  # 1024 -> 2048
@@ -308,7 +320,7 @@ class PlainResNet(nn.Module):
             model.layer1, model.layer2, model.layer3, model.layer4,
         )
         self.num_classes = num_classes
-        self.pooling = nn.AdaptiveMaxPool2d(1) if pooling == "max" else nn.AdaptiveAvgPool2d(1)
+        self.pooling = GlobalMaxPool2d() if pooling == "max" else nn.AdaptiveAvgPool2d(1)
         self.fc = nn.Linear(self._feat_dim(model), num_classes, bias=bias)
         self.reset_parameters(layer=self.fc)
         self.image_normalization_mean = mean if mean is not None else [0.2318, 0.2274, 0.2761]

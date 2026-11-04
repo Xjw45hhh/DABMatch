@@ -23,16 +23,20 @@ import json
 import math
 import os
 import pickle
+import platform
 import random
 import sys
 import time
+
+# cuBLAS reads this when CUDA handles are first created, including in the runner.
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 import numpy as np
 import torch
 import torch.backends.cudnn as cudnn
 import yaml
 from torch.utils.data import DataLoader
-from torchvision import transforms
+from torchvision import transforms, __version__ as torchvision_version
 
 # Windows console UTF-8 guard (emoji / Chinese in logs).
 if sys.platform.startswith("win"):
@@ -198,6 +202,8 @@ def add_argument(parser):
     # run
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--deterministic", type=str2bool, default=True,
+                        help="enforce deterministic operations; unsupported operations raise an error")
     parser.add_argument("--save_dir", type=str, default=r"outputs")
     parser.add_argument("--save_name", type=str, default="freematch_mlgcn")
     parser.add_argument("--resume", type=str2bool, default=False)
@@ -272,6 +278,74 @@ def str2bool(v):
     return v.lower() in ("1", "true", "yes", "on")
 
 
+def _configure_reproducibility(seed, deterministic=True):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)  # Seeds CPU and CUDA generators.
+    torch.use_deterministic_algorithms(deterministic, warn_only=False)
+    cudnn.deterministic = deterministic
+    cudnn.benchmark = not deterministic
+
+
+def _seed_worker(_worker_id):
+    """Top-level callback so Windows spawn workers can import it."""
+    worker_seed = torch.initial_seed() % (2 ** 32)
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
+
+def _data_generator(seed, stream):
+    """Separate streams keep sampling independent of model/evaluation RNG use."""
+    return torch.Generator().manual_seed((int(seed) + stream) % (2 ** 63))
+
+
+def _save_reproducibility_metadata(args, save_path, loaders):
+    def fingerprint(names):
+        payload = json.dumps(names, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    splits = {}
+    for phase, loader in zip(("labeled", "unlabeled", "val", "test"), loaders):
+        if loader is None:
+            continue
+        names = [item["file_name"] for item in loader.dataset.img_list]
+        splits[phase] = {
+            "images": len(names),
+            "membership_sha256": fingerprint(sorted(names)),
+            "order_sha256": fingerprint(names),
+            "loader_seed": loader.generator.initial_seed(),
+        }
+    metadata = {
+        "seed": args.seed,
+        "deterministic": torch.are_deterministic_algorithms_enabled(),
+        "cudnn_deterministic": cudnn.deterministic,
+        "cudnn_benchmark": cudnn.benchmark,
+        "cublas_workspace_config": os.environ.get("CUBLAS_WORKSPACE_CONFIG"),
+        "python": sys.version,
+        "platform": platform.platform(),
+        "torch": str(torch.__version__),
+        "torchvision": torchvision_version,
+        "numpy": np.__version__,
+        "cuda": torch.version.cuda,
+        "cudnn": cudnn.version(),
+        "device": torch.cuda.get_device_name(args.gpu) if torch.cuda.is_available() else "cpu",
+        "num_workers": args.num_workers,
+        "batch_size": args.batch_size,
+        "uratio": args.uratio,
+        "amp": bool(args.amp and torch.cuda.is_available()),
+        "data_dir": os.path.abspath(args.data_dir),
+        "labeled_ratio": args.labeled_ratio,
+        "split_mode": args.split_mode,
+        "resume": args.resume,
+        "splits": splits,
+    }
+    with open(os.path.join(save_path, "reproducibility.json"), "w", encoding="utf-8") as handle:
+        json.dump(metadata, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    print(f"[reproducibility] seed={args.seed}, deterministic={metadata['deterministic']}, "
+          f"cudnn.benchmark={cudnn.benchmark}; saved reproducibility.json")
+
+
 # --------------------------------------------------------------------------- data
 def build_transform(args, kind):
     resize = transforms.Resize((args.img_size, args.img_size))
@@ -321,17 +395,19 @@ def build_loaders(args):
         test_ds = MultiLabelDataset(args.data_dir, phase=args.test_phase, is_unlabeled=False,
                                     labeled_ratio=1.0, seed=args.seed, weak_transform=val_tf)
 
-    dl_kwargs = dict(num_workers=args.num_workers, pin_memory=True, collate_fn=collate_fn)
+    dl_kwargs = dict(num_workers=args.num_workers, pin_memory=True, collate_fn=collate_fn,
+                     worker_init_fn=_seed_worker)
+    lb_generator = _data_generator(args.seed, 0)
     lb_loader = DataLoader(train_lb, batch_size=args.batch_size, shuffle=True,
-                           drop_last=True, **dl_kwargs)
+                           drop_last=True, generator=lb_generator, **dl_kwargs)
     # If there is no unlabeled data (e.g. labeled_ratio=1.0), avoid an empty RandomSampler.
     ulb_shuffle = len(train_ulb) > 0
     ulb_loader = DataLoader(train_ulb, batch_size=args.batch_size * args.uratio, shuffle=ulb_shuffle,
-                            drop_last=True, **dl_kwargs)
+                            drop_last=True, generator=_data_generator(args.seed, 1), **dl_kwargs)
     val_loader = DataLoader(val_ds, batch_size=args.eval_batch_size, shuffle=False,
-                            drop_last=False, **dl_kwargs)
+                            drop_last=False, generator=_data_generator(args.seed, 2), **dl_kwargs)
     test_loader = DataLoader(test_ds, batch_size=args.eval_batch_size, shuffle=False,
-                             drop_last=False, **dl_kwargs) if test_ds else None
+                             drop_last=False, generator=_data_generator(args.seed, 3), **dl_kwargs) if test_ds else None
 
     # Per-class positive counts of the *labeled* pool, used for effective-number re-balancing
     # (P0: not the model-estimated label_hist, so the weight reflects real rarity).
@@ -345,10 +421,10 @@ def build_loaders(args):
     if getattr(args, "oversample", False) and train_lb.num_classes > 0 and len(train_lb) > 0:
         w = _oversampling_sampler(train_lb, num_classes, beta=getattr(args, "cb_beta", 0.999))
         sampler = torch.utils.data.WeightedRandomSampler(
-            w, num_samples=len(train_lb), replacement=True)
+            w, num_samples=len(train_lb), replacement=True,
+            generator=_data_generator(args.seed, 4))
         lb_loader = DataLoader(train_lb, batch_size=args.batch_size, sampler=sampler,
-                               drop_last=True, num_workers=args.num_workers,
-                               pin_memory=True, collate_fn=collate_fn)
+                               drop_last=True, generator=lb_generator, **dl_kwargs)
         print(f"[data] class-balanced over-sampling enabled (effective-number, beta={args.cb_beta})")
 
     class_names = [train_lb.idx2cat[i] for i in range(train_lb.num_classes)]
@@ -541,15 +617,10 @@ _lb_len = 100  # placeholder overwritten in main
 
 # --------------------------------------------------------------------------- train
 def train(args):
+    _configure_reproducibility(args.seed, getattr(args, "deterministic", True))
     device = torch.device(f"cuda:{args.gpu}" if torch.cuda.is_available() else "cpu")
     if not torch.cuda.is_available():
         print("[train] WARNING: CUDA unavailable; training on CPU (slow).")
-
-    random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    np.random.seed(args.seed)
-    cudnn.deterministic = True
-    cudnn.benchmark = True
 
     save_path = os.path.join(args.save_dir, args.save_name)
     os.makedirs(save_path, exist_ok=True)
@@ -582,6 +653,8 @@ def train(args):
 
         # --- data ---
         lb_loader, ulb_loader, val_loader, test_loader, class_names, inp, label_counts = build_loaders(args)
+        _save_reproducibility_metadata(
+            args, save_path, (lb_loader, ulb_loader, val_loader, test_loader))
         global _lb_len
         _lb_len = len(lb_loader)
         print(f"[train] labeled={len(lb_loader.dataset)}, unlabeled={len(ulb_loader.dataset)}, "
