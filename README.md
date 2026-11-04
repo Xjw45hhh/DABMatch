@@ -46,13 +46,15 @@ free_mlgcn/
 ├── requirements.txt
 ├── train.py                      # 统一训练脚本（加载/模型/损失/FreeMatch/验证/早停）
 ├── evaluate.py                   # 统一评估脚本（mAP / F1 等，输出 CSV）
-├── visualize_gradcam.py          # 训练后难分类别筛选与 Grad-CAM 可视化
+├── visualize_gradcam.py          # 分类 TP/FP/FN 与单图 Grad-CAM 可视化
+├── analyze_classification_errors.py # 多标签分类错误分析与逐图报告
 ├── run_experiments.py            # 一键跑基准 + 消融矩阵并汇总
 ├── mlgcn/                        # 核心库
 │   ├── models.py                 #   ML-GCN + ResNet GAP/GMP 基线（可配置 backbone）
 │   ├── losses.py                 #   ASL / ASL-Soft / BCE
 │   ├── freematch.py              #   FreeMatch 多标签核心 + EMA teacher
 │   ├── gradcam.py                #   多标签 Grad-CAM 与难例选择工具
+│   ├── analysis.py               #   可视化/错误分析共享的严格加载与判定工具
 │   └── metrics.py                #   mAP / macro-micro F1 / hamming
 ├── data/
 │   ├── custom_dataset.py         # MultiLabelDataset（含 SSL 标签隐藏）+ collate_fn
@@ -124,27 +126,64 @@ python run_experiments.py --only D_ssl_mlgcn,I_tail_sampler --out_csv tail_sampl
 
 ---
 
-## 6. 难分类别 Grad-CAM
+## 6. 分类 Grad-CAM
 
-训练完成后，可在验证集上按逐类 AP 自动选择难分类别，并分别输出 TP、FN、FP 与决策边界样本：
+`visualize_gradcam.py` 支持与检测分析工具相同的两种工作方式，但判定单位改为
+“图像 × 目标类别”，适用于本项目的多标签分类输出。
+
+数据集默认进入 `evaluation` 模式，逐类生成 TP、FP、FN 的 Grad-CAM：
 
 ```bash
-python visualize_gradcam.py --checkpoint outputs/freematch_mlgcn/best.pth --phase val --top-k 3 --samples-per-group 3
+python visualize_gradcam.py \
+  --checkpoint outputs/freematch_mlgcn/best.pth \
+  --phase val --classes container person \
+  --result-types TP FP FN --auto-compare
+```
+
+省略 `--classes` 时，仍可按逐类 AP 自动选择 `--top-k` 个难分类别。默认输出全部所选
+事件；调试时可用 `--max-images` 限制推理图像数，或用 `--max-events-per-type` 限制每类
+每种结果的热图数量。`--compare-class` 会同时生成目标类别、对比类别以及
+“目标 logit − 对比 logit”的 margin 热图；`--auto-compare` 则为每张图自动选择除目标外
+logit 最高的类别。多标签类别可能真实共现，因此 margin 仅用于诊断，不代表二者互斥。
+
+单张外部图片或普通类别解释使用 `class` 模式：
+
+```bash
+python visualize_gradcam.py path/to/image.jpg \
+  --checkpoint outputs/freematch_mlgcn/best.pth \
+  --mode class --classes container --auto-compare
 ```
 
 默认解释与模型选择一致的 EMA 权重，并将 Grad-CAM 挂在 ResNet `layer4` 的最后一个
-残差块。小目标可额外运行 `--target-layer layer3` 获取更高空间分辨率。也可用
-`--class-ids 2,9,11` 跳过自动排名，直接解释指定类别。
+残差块；`--target-layer layer3` 可获得更高空间分辨率。指定 `--output-dir` 时目录必须为
+新目录或空目录。主要产物为：
 
-每次运行会在 checkpoint 同目录创建独立目录
-`gradcam_val/<时间>_layer4/`，避免不同参数生成的图片互相覆盖。传入
-`--output-dir` 时，该目录必须为空。
-
-目录内容包括：
-
-- `class_ranking.csv`：按 AP、Recall 排序的逐类难度表。
-- `samples.csv`：图像路径、完整真值/预测标签、概率、logit、错误类型和热图路径。
-- `run_summary.json`：本次权重、阈值、目标层和选中类别。
-- `class_*/tp|fn|fp|boundary/*.png`：原图、Grad-CAM、叠加图三联图。
+- `summary.json`：运行参数、各类 TP/FP/FN/TN 数量及逐事件生成状态。
+- `class_ranking.csv`：当前分析数据上的逐类 AP、Precision、Recall 和难度排名。
+- `samples.csv`：每个可视化事件的类别、概率、结果类型、panel 和 metadata 路径。
+- `<类别>/tp|fp|fn/<图像>/`：目标、对比、margin 三联图，合并 panel 与逐事件 metadata。
 
 自动难类应优先在验证集上选择；测试集只用于最终报告，避免用测试结果反向挑选类别。
+
+---
+
+## 7. 分类错误分析
+
+`analyze_classification_errors.py` 是检测错误分析脚本的分类版。它对指定类别执行完整
+数据集推理，以统一阈值将每个标签判定为 TP、FP、FN 或 TN；分类任务没有检测框、IoU
+或定位错误。
+
+```bash
+python analyze_classification_errors.py \
+  --checkpoint outputs/freematch_mlgcn/best.pth \
+  --phase test --classes container person \
+  --out-dir outputs/classification_errors
+```
+
+输出目录必须为新目录或空目录，包含：
+
+- `details.csv`：逐图逐类的真值、预测、logit、概率、阈值边距和输出路径。
+- `summary.json`：完整四格统计、每类 AP/Precision/Recall/F1 与整体数据集指标。
+- `<类别>/tp|fp|fn/`：带分类信息条的完整原图；可用 `--result-types` 调整保存类型。
+- `<类别>/meta/*.json|*.txt`：包括 TN 在内的每个图像-类别判定说明。
+- `README.txt`：本次报告的阈值规则和目录含义。

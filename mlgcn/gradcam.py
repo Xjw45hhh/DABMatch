@@ -2,6 +2,7 @@
 """Grad-CAM and hard-example helpers for multi-label classifiers."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -38,12 +39,43 @@ class GradCAM:
         ``[0, 1]`` for each image. Raw statistics are retained for diagnostics because
         normalized maps should not be compared by visual intensity.
         """
+        result = self._explain(
+            input_tensor,
+            score_weights=None,
+            class_ids={"target": int(class_id)},
+        )
+        logits, cams, raw_maxes, raw_ranges = result
+        return logits, cams["target"], raw_maxes["target"], raw_ranges["target"]
+
+    def explain(self, input_tensor: torch.Tensor, score_weights: Mapping):
+        """Explain several linear combinations of class logits in one forward pass.
+
+        ``score_weights`` maps an output label to a finite one-dimensional vector
+        with one value per model class. A one-hot vector explains one class logit;
+        ``one_hot(target) - one_hot(compare)`` explains their classification
+        margin. The return value is ``(logits, cams, raw_maxes, raw_ranges)``.
+        Each mapping in the return value preserves the input mapping's order and
+        contains one tensor per requested explanation.
+        """
+        return self._explain(input_tensor, score_weights=score_weights)
+
+    def _explain(self, input_tensor, score_weights, class_ids=None):
+        """Shared implementation for the public single- and multi-score APIs."""
         if self._handle is None:
             raise RuntimeError("GradCAM has already been closed")
+        if not isinstance(input_tensor, torch.Tensor):
+            raise TypeError("input_tensor must be a torch.Tensor")
         if input_tensor.ndim != 4 or input_tensor.shape[0] == 0:
             raise ValueError(
                 f"input_tensor must be a non-empty [B, C, H, W] tensor; got {tuple(input_tensor.shape)}"
             )
+        if score_weights is not None:
+            if not isinstance(score_weights, Mapping):
+                raise TypeError("score_weights must be a mapping of names to [C] weights")
+            if not score_weights:
+                raise ValueError("score_weights must contain at least one explanation")
+        if class_ids is not None and not class_ids:
+            raise ValueError("class_ids must contain at least one target")
 
         self._activation = None
         detached_input = input_tensor.detach().requires_grad_(True)
@@ -52,40 +84,89 @@ class GradCAM:
                 logits = self.model(detached_input)
                 if not isinstance(logits, torch.Tensor) or logits.ndim != 2:
                     raise ValueError("model must return a [B, num_classes] logits tensor")
-                if not 0 <= int(class_id) < logits.shape[1]:
-                    raise ValueError(
-                        f"class_id {class_id} is outside [0, {logits.shape[1] - 1}]"
-                    )
                 if self._activation is None:
                     raise RuntimeError("target layer was not used during the model forward pass")
-
-                score = logits[:, int(class_id)].sum()
-                gradients = torch.autograd.grad(score, self._activation)[0]
+                if not torch.isfinite(logits).all():
+                    raise ValueError("non-finite model logits detected")
                 activations = self._activation
+                if not torch.isfinite(activations).all():
+                    raise ValueError("non-finite Grad-CAM activations detected")
 
-                if not torch.isfinite(logits).all() or not torch.isfinite(gradients).all():
-                    raise ValueError("non-finite logits or Grad-CAM gradients detected")
+                if class_ids is not None:
+                    prepared_weights = {}
+                    for name, class_id in class_ids.items():
+                        if not 0 <= int(class_id) < logits.shape[1]:
+                            raise ValueError(
+                                f"class_id {class_id} is outside [0, {logits.shape[1] - 1}]"
+                            )
+                        weights = logits.new_zeros(logits.shape[1])
+                        weights[int(class_id)] = 1.0
+                        prepared_weights[name] = weights
+                else:
+                    prepared_weights = {}
+                    for name, values in score_weights.items():
+                        if not isinstance(name, str) or not name:
+                            raise ValueError(
+                                "score_weights keys must be non-empty strings"
+                            )
+                        weights = torch.as_tensor(
+                            values, dtype=logits.dtype, device=logits.device
+                        )
+                        if weights.ndim != 1 or weights.shape[0] != logits.shape[1]:
+                            raise ValueError(
+                                f"score_weights[{name!r}] must have shape "
+                                f"[{logits.shape[1]}]; got {tuple(weights.shape)}"
+                            )
+                        if not torch.isfinite(weights).all():
+                            raise ValueError(
+                                f"score_weights[{name!r}] contains NaN or Inf"
+                            )
+                        prepared_weights[name] = weights
 
-                weights = gradients.mean(dim=(-2, -1), keepdim=True)
-                raw_cam = torch.relu((weights * activations).sum(dim=1, keepdim=True))
-                raw_cam = F.interpolate(
-                    raw_cam,
-                    size=input_tensor.shape[-2:],
-                    mode="bilinear",
-                    align_corners=False,
-                )
-                if not torch.isfinite(raw_cam).all():
-                    raise ValueError("non-finite Grad-CAM values detected")
+                cams = {}
+                raw_maxes = {}
+                raw_ranges = {}
+                items = list(prepared_weights.items())
+                for position, (name, score_weight) in enumerate(items):
+                    score = (logits * score_weight.unsqueeze(0)).sum()
+                    gradients = torch.autograd.grad(
+                        score,
+                        activations,
+                        retain_graph=position < len(items) - 1,
+                    )[0]
 
-                raw_min = raw_cam.amin(dim=(-2, -1), keepdim=True)
-                raw_max = raw_cam.amax(dim=(-2, -1), keepdim=True)
-                raw_range = raw_max - raw_min
-                normalized = (raw_cam - raw_min) / raw_range.clamp_min(1e-8)
+                    if not torch.isfinite(gradients).all():
+                        raise ValueError(
+                            f"non-finite Grad-CAM gradients detected for {name!r}"
+                        )
+
+                    channel_weights = gradients.mean(dim=(-2, -1), keepdim=True)
+                    raw_cam = torch.relu(
+                        (channel_weights * activations).sum(dim=1, keepdim=True)
+                    )
+                    raw_cam = F.interpolate(
+                        raw_cam,
+                        size=input_tensor.shape[-2:],
+                        mode="bilinear",
+                        align_corners=False,
+                    )
+                    if not torch.isfinite(raw_cam).all():
+                        raise ValueError(
+                            f"non-finite Grad-CAM values detected for {name!r}"
+                        )
+
+                    raw_min = raw_cam.amin(dim=(-2, -1), keepdim=True)
+                    raw_max = raw_cam.amax(dim=(-2, -1), keepdim=True)
+                    raw_range = raw_max - raw_min
+                    normalized = (raw_cam - raw_min) / raw_range.clamp_min(1e-8)
+                    cams[name] = normalized[:, 0].detach()
+                    raw_maxes[name] = raw_max[:, 0, 0, 0].detach()
+                    raw_ranges[name] = raw_range[:, 0, 0, 0].detach()
                 return (
                     logits.detach(),
-                    normalized[:, 0].detach(),
-                    raw_max[:, 0, 0, 0].detach(),
-                    raw_range[:, 0, 0, 0].detach(),
+                    cams,
+                    raw_maxes,
+                    raw_ranges,
                 )
         finally:
             self._activation = None
@@ -265,6 +346,80 @@ def heatmap_to_rgb(heatmap) -> np.ndarray:
     return np.rint(np.stack([red, green, blue], axis=-1) * 255.0).astype(np.uint8)
 
 
+def _cam_overlay(base_image: Image.Image, heatmap, alpha: float):
+    """Return a resized heatmap image, overlay, and whether the CAM is flat."""
+    heatmap = np.asarray(heatmap, dtype=np.float32)
+    if heatmap.ndim != 2 or not np.isfinite(heatmap).all():
+        raise ValueError("heatmap must be a finite [H, W] array")
+    flat_heatmap = float(np.ptp(heatmap)) <= 1e-8
+    heat_rgb = Image.fromarray(heatmap_to_rgb(heatmap), mode="RGB")
+    if heat_rgb.size != base_image.size:
+        resampling = getattr(Image, "Resampling", Image)
+        heat_rgb = heat_rgb.resize(base_image.size, resampling.BILINEAR)
+    if flat_heatmap:
+        heat_rgb = Image.new("RGB", base_image.size, "black")
+        overlay = base_image.copy()
+    else:
+        overlay = Image.blend(base_image, heat_rgb, alpha=alpha)
+    return heat_rgb, overlay, flat_heatmap
+
+
+def save_cam_panel(
+    base_image: Image.Image,
+    heatmaps: Mapping,
+    output_path,
+    title: str = "",
+    alpha: float = 0.45,
+    panel_titles: Mapping | None = None,
+):
+    """Save an original image followed by one overlay per named explanation.
+
+    Flat CAMs deliberately render as the unmodified source image instead of a
+    misleading solid-colour overlay. ``panel_titles`` can replace the mapping
+    keys displayed over individual panels without changing output ordering.
+    """
+    if not 0.0 <= alpha <= 1.0:
+        raise ValueError("alpha must be between 0 and 1")
+    if not isinstance(heatmaps, Mapping):
+        raise TypeError("heatmaps must be a mapping of names to [H, W] arrays")
+    if not heatmaps:
+        raise ValueError("heatmaps must contain at least one explanation")
+    if panel_titles is not None and not isinstance(panel_titles, Mapping):
+        raise TypeError("panel_titles must be a mapping when provided")
+
+    base = base_image.convert("RGB")
+    panels = [("original", base)]
+    for name, heatmap in heatmaps.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError("heatmap keys must be non-empty strings")
+        _heat_rgb, overlay, is_flat = _cam_overlay(base, heatmap, alpha)
+        label = str(panel_titles.get(name, name)) if panel_titles else name
+        if is_flat:
+            label = f"{label} (flat)"
+        panels.append((label, overlay))
+
+    title_height = 42
+    canvas = Image.new(
+        "RGB", (base.width * len(panels), base.height + title_height), "white"
+    )
+    draw = ImageDraw.Draw(canvas)
+    for panel_index, (label, image) in enumerate(panels):
+        x = panel_index * base.width
+        canvas.paste(image, (x, title_height))
+        max_label_chars = max(1, (base.width - 12) // 7)
+        clipped = label if len(label) <= max_label_chars else label[:max_label_chars - 3] + "..."
+        draw.text((x + 6, 4), clipped, fill="black")
+    if title:
+        max_title_chars = max(1, (canvas.width - 12) // 7)
+        clipped = title if len(title) <= max_title_chars else title[:max_title_chars - 3] + "..."
+        draw.text((6, 22), clipped, fill="black")
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_path, format="PNG")
+    return output_path
+
+
 def save_cam_visualization(
     base_image: Image.Image,
     heatmap,
@@ -277,17 +432,7 @@ def save_cam_visualization(
         raise ValueError("alpha must be between 0 and 1")
 
     base = base_image.convert("RGB")
-    heatmap = np.asarray(heatmap, dtype=np.float32)
-    flat_heatmap = float(np.ptp(heatmap)) <= 1e-8
-    heat_rgb = Image.fromarray(heatmap_to_rgb(heatmap), mode="RGB")
-    if heat_rgb.size != base.size:
-        resampling = getattr(Image, "Resampling", Image)
-        heat_rgb = heat_rgb.resize(base.size, resampling.BILINEAR)
-    if flat_heatmap:
-        heat_rgb = Image.new("RGB", base.size, "black")
-        overlay = base.copy()
-    else:
-        overlay = Image.blend(base, heat_rgb, alpha=alpha)
+    heat_rgb, overlay, _flat_heatmap = _cam_overlay(base, heatmap, alpha)
 
     title_height = 42
     canvas = Image.new("RGB", (base.width * 3, base.height + title_height), "white")
