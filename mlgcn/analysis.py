@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Shared runtime helpers for multi-label classification analysis tools.
+"""Runtime helpers for multi-label classification Grad-CAM visualization.
 
-The command-line Grad-CAM and error-analysis programs intentionally share
-this module so that checkpoint restoration, model reconstruction, class
-selection, and threshold decisions cannot silently drift apart.
+Keeping checkpoint restoration, model reconstruction, class selection, and
+threshold decisions in one module prevents visualization paths from silently
+drifting apart.
 """
 from __future__ import annotations
 

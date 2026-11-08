@@ -47,14 +47,13 @@ free_mlgcn/
 ├── train.py                      # 统一训练脚本（加载/模型/损失/FreeMatch/验证/早停）
 ├── evaluate.py                   # 统一评估脚本（mAP / F1 等，输出 CSV）
 ├── visualize_gradcam.py          # 分类 TP/FP/FN 与单图 Grad-CAM 可视化
-├── analyze_classification_errors.py # 多标签分类错误分析与逐图报告
 ├── run_experiments.py            # 一键跑基准 + 消融矩阵并汇总
 ├── mlgcn/                        # 核心库
 │   ├── models.py                 #   ML-GCN + ResNet GAP/GMP 基线（可配置 backbone）
 │   ├── losses.py                 #   ASL / ASL-Soft / BCE
 │   ├── freematch.py              #   FreeMatch 多标签核心 + EMA teacher
 │   ├── gradcam.py                #   多标签 Grad-CAM 与难例选择工具
-│   ├── analysis.py               #   可视化/错误分析共享的严格加载与判定工具
+│   ├── analysis.py               #   Grad-CAM 严格加载与分类判定工具
 │   └── metrics.py                #   mAP / macro-micro F1 / hamming
 ├── data/
 │   ├── custom_dataset.py         # MultiLabelDataset（含 SSL 标签隐藏）+ collate_fn
@@ -185,26 +184,3 @@ python visualize_gradcam.py path/to/image.jpg \
 - `<类别>/tp|fp|fn/<图像>/`：目标、对比、margin 三联图，合并 panel 与逐事件 metadata。
 
 自动难类应优先在验证集上选择；测试集只用于最终报告，避免用测试结果反向挑选类别。
-
----
-
-## 7. 分类错误分析
-
-`analyze_classification_errors.py` 是检测错误分析脚本的分类版。它对指定类别执行完整
-数据集推理，以统一阈值将每个标签判定为 TP、FP、FN 或 TN；分类任务没有检测框、IoU
-或定位错误。
-
-```bash
-python analyze_classification_errors.py \
-  --checkpoint outputs/freematch_mlgcn/best.pth \
-  --phase test --classes container person \
-  --out-dir outputs/classification_errors
-```
-
-输出目录必须为新目录或空目录，包含：
-
-- `details.csv`：逐图逐类的真值、预测、logit、概率、阈值边距和输出路径。
-- `summary.json`：完整四格统计、每类 AP/Precision/Recall/F1 与整体数据集指标。
-- `<类别>/tp|fp|fn/`：带分类信息条的完整原图；可用 `--result-types` 调整保存类型。
-- `<类别>/meta/*.json|*.txt`：包括 TN 在内的每个图像-类别判定说明。
-- `README.txt`：本次报告的阈值规则和目录含义。

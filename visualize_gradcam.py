@@ -459,6 +459,47 @@ def prediction_context(logits, targets, class_names, threshold):
     return target_ids, target_names, predicted_ids, predicted_names
 
 
+def compare_forward_logits(planned_logits, cam_logits, target_id, threshold):
+    """Summarize batch/no-grad versus single-image/gradient forward drift.
+
+    CUDA convolution kernels can legitimately produce small floating-point
+    differences when the batch shape and autograd mode change. Those
+    differences are diagnostic information, not a reason to discard a valid
+    CAM. Shape/non-finite mismatches remain hard errors.
+    """
+    planned = np.asarray(planned_logits, dtype=np.float64)
+    actual = np.asarray(cam_logits, dtype=np.float64)
+    if planned.ndim != 1 or actual.shape != planned.shape:
+        raise ValueError(
+            "planning and Grad-CAM logits must have the same [num_classes] "
+            f"shape; got {planned.shape} and {actual.shape}"
+        )
+    if not np.isfinite(planned).all() or not np.isfinite(actual).all():
+        raise ValueError("planning or Grad-CAM logits contain NaN/Inf")
+    if not 0 <= int(target_id) < len(planned):
+        raise ValueError(f"target class {target_id} is outside the logit vector")
+
+    absolute = np.abs(actual - planned)
+    max_index = int(np.argmax(absolute))
+    decision_logit = threshold_to_logit(threshold)
+    planned_prediction = bool(planned[target_id] > decision_logit)
+    cam_prediction = bool(actual[target_id] > decision_logit)
+    return {
+        "all_logits_close_at_rtol_1e-4_atol_1e-5": bool(
+            np.allclose(actual, planned, rtol=1e-4, atol=1e-5)
+        ),
+        "max_abs_logit_difference": float(absolute[max_index]),
+        "max_difference_class_id": max_index,
+        "mean_abs_logit_difference": float(absolute.mean()),
+        "target_abs_logit_difference": float(absolute[target_id]),
+        "planning_target_logit": float(planned[target_id]),
+        "cam_target_logit": float(actual[target_id]),
+        "planning_target_prediction": int(planned_prediction),
+        "cam_target_prediction": int(cam_prediction),
+        "target_decision_changed": planned_prediction != cam_prediction,
+    }
+
+
 def auto_compare_id(logits, target_id):
     if len(logits) < 2:
         raise ValueError("--auto-compare requires at least two classes")
@@ -589,10 +630,21 @@ def render_event(
         (name, value[0].detach().cpu().numpy()) for name, value in cams.items()
     )
 
+    forward_consistency = None
+    planned_logits = None
     if all_logits is not None:
-        expected = np.asarray(all_logits, dtype=np.float64)
-        if not np.allclose(event_logits, expected, rtol=1e-4, atol=1e-5):
-            raise RuntimeError("Grad-CAM forward logits differ from the planning inference")
+        planned_logits = np.asarray(all_logits, dtype=np.float64)
+        forward_consistency = compare_forward_logits(
+            planned_logits, event_logits, class_id, args.threshold
+        )
+        if forward_consistency["target_decision_changed"]:
+            print(
+                f"[gradcam] warning image={event['dataset_index']} "
+                f"class={event['class_name']}: target decision changed between "
+                "planning and Grad-CAM forward; keeping the planning result "
+                "type and recording both values in metadata",
+                file=sys.stderr,
+            )
 
     target_ids, target_names, predicted_ids, predicted_names = prediction_context(
         event_logits, all_targets, class_names, args.threshold
@@ -661,10 +713,18 @@ def render_event(
             "prediction": event["prediction"],
             "logit": float(event_logits[class_id]),
             "probability": target_probability,
+            "planning_logit": (
+                float(planned_logits[class_id]) if planned_logits is not None else None
+            ),
+            "planning_probability": event["probability"],
+            "cam_prediction": int(
+                event_logits[class_id] > threshold_to_logit(args.threshold)
+            ),
         },
         "compare_class": None,
         "ground_truth": {"ids": target_ids, "names": target_names},
         "predicted": {"ids": predicted_ids, "names": predicted_names},
+        "forward_consistency": forward_consistency,
         "cam": cam_stats,
         "outputs": outputs,
         "comparison_note": (
@@ -679,6 +739,9 @@ def render_event(
             "name": compare_name,
             "logit": float(event_logits[compare_id]),
             "probability": float(torch.sigmoid(cam_logits[0, compare_id]).cpu()),
+            "planning_logit": (
+                float(planned_logits[compare_id]) if planned_logits is not None else None
+            ),
             "target_minus_compare_logit": float(
                 event_logits[class_id] - event_logits[compare_id]
             ),
@@ -749,6 +812,8 @@ def main(argv=None):
         "processed_events": 0,
         "generated_events": 0,
         "failed_events": 0,
+        "non_close_forward_events": 0,
+        "target_decision_changed_events": 0,
         "completed": False,
         "results": [],
     }
@@ -866,6 +931,13 @@ def main(argv=None):
                         class_names=class_names,
                         args=args,
                     )
+                    consistency = metadata.get("forward_consistency") or {}
+                    logits_close = consistency.get(
+                        "all_logits_close_at_rtol_1e-4_atol_1e-5"
+                    )
+                    decision_changed = bool(
+                        consistency.get("target_decision_changed", False)
+                    )
                     record = {
                         "visualization_status": "generated",
                         "dataset_index": event["dataset_index"],
@@ -884,10 +956,24 @@ def main(argv=None):
                             if event["compare_id"] is not None
                             else ""
                         ),
+                        "all_logits_close": logits_close,
+                        "target_abs_logit_difference": consistency.get(
+                            "target_abs_logit_difference", ""
+                        ),
+                        "max_abs_logit_difference": consistency.get(
+                            "max_abs_logit_difference", ""
+                        ),
+                        "target_decision_changed": decision_changed,
                         "panel": metadata["outputs"]["panel"],
                         "metadata": metadata["outputs"]["metadata"],
                     }
                     summary["generated_events"] += 1
+                    summary["non_close_forward_events"] += int(
+                        logits_close is False
+                    )
+                    summary["target_decision_changed_events"] += int(
+                        decision_changed
+                    )
                 except Exception as error:
                     record = {
                         "visualization_status": "failed",
@@ -934,6 +1020,10 @@ def main(argv=None):
                 "threshold",
                 "compare_class_id",
                 "compare_class_name",
+                "all_logits_close",
+                "target_abs_logit_difference",
+                "max_abs_logit_difference",
+                "target_decision_changed",
                 "panel",
                 "metadata",
                 "reason",
