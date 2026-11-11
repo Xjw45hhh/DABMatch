@@ -99,7 +99,8 @@ class FreeMatchMultiLabel:
                  device="cuda", use_amp=False, logger=print,
                  pseudo_threshold_mode="fixed", pseudo_pos_threshold=0.95,
                  pseudo_neg_threshold=0.05, pseudo_pos_fraction=0.5,
-                 pseudo_neg_fraction=0.5, pseudo_queue_size=2048, labeled_size=None):
+                 pseudo_neg_fraction=0.5, pseudo_queue_size=2048, labeled_size=None,
+                 pseudo_reliability=None):
         self.model = model
         self.ema_model = copy.deepcopy(model)
         self.num_classes = num_classes
@@ -144,6 +145,7 @@ class FreeMatchMultiLabel:
 
         self.lambda_u = lambda_u
         self.lambda_e = lambda_e
+        self.pseudo_reliability = pseudo_reliability
         self.use_class_balancing = use_class_balancing
         self.cb_beta = cb_beta
         # True per-class positive counts of the *labeled* pool (not the model-estimated
@@ -209,6 +211,31 @@ class FreeMatchMultiLabel:
 
     def _per_class_thresholds(self):
         return self.pseudo_selector.thresholds()
+
+    @torch.no_grad()
+    def refresh_pseudo_reliability(self, loader):
+        """Score the held-out labeled split with the current pseudo-label selector."""
+        if self.pseudo_reliability is None:
+            raise RuntimeError("pseudo-label reliability is disabled")
+
+        teacher = self.ema_model if self.use_ema_teacher else self.model
+        was_training = teacher.training
+        probabilities, targets = [], []
+        try:
+            teacher.eval()
+            for images, labels in loader:
+                with self.amp_cm:
+                    logits = teacher(images.to(self.device))
+                probabilities.append(torch.sigmoid(logits.float()))
+                targets.append(labels.to(self.device))
+        finally:
+            teacher.train(was_training)
+
+        if not probabilities:
+            raise ValueError("pseudo-label reliability requires a nonempty calibration loader")
+        # Read the current CAP/fixed thresholds without updating the unlabeled score history.
+        pos_mask, neg_mask = self.pseudo_selector.select(torch.cat(probabilities))
+        self.pseudo_reliability.update(pos_mask, neg_mask, torch.cat(targets), self.it)
 
     @torch.no_grad()
     def _update_threshold(self, probs_ulb):
@@ -312,6 +339,10 @@ class FreeMatchMultiLabel:
             pos_weight = pos_weight * self._class_balancing_weight().unsqueeze(0)
 
         pos_mass, neg_mass = pos_weight.sum(), neg_weight.sum()
+        if self.pseudo_reliability is not None:
+            # Keep the baseline denominators so a low reliability score reduces the gradient.
+            pos_weight = pos_weight * self.pseudo_reliability.pos_weight.to(pos_weight.device)
+            neg_weight = neg_weight * self.pseudo_reliability.neg_weight.to(neg_weight.device)
         positive_loss = (per_elem * pos_weight).sum() / pos_mass.clamp_min(1e-7)
         negative_loss = (per_elem * neg_weight).sum() / neg_mass.clamp_min(1e-7)
         active_sides = (pos_mass > 0).float() + (neg_mass > 0).float()
@@ -474,7 +505,7 @@ class FreeMatchMultiLabel:
         self._ema_update()
 
     def state_dict(self):
-        return {
+        state = {
             "model": self.model.state_dict(),
             "ema_model": self.ema_model.state_dict(),
             "p_model": self.p_model.cpu(),
@@ -483,8 +514,18 @@ class FreeMatchMultiLabel:
             "pseudo_selector": self.pseudo_selector.state_dict(),
             "it": self.it,
         }
+        if self.pseudo_reliability is not None:
+            state["pseudo_reliability"] = self.pseudo_reliability.state_dict()
+        return state
 
     def load_state_dict(self, sd):
+        if "pseudo_reliability" in sd:
+            if self.pseudo_reliability is None:
+                raise ValueError("checkpoint uses pseudo-label reliability, but this run has it disabled")
+            self.pseudo_reliability.load_state_dict(sd["pseudo_reliability"])
+        elif self.pseudo_reliability is not None:
+            self.pseudo_reliability.reset()
+            self.log("[train] checkpoint has no pseudo-label reliability state; using neutral weights")
         if "pseudo_selector" in sd:
             self.pseudo_selector.load_state_dict(sd["pseudo_selector"])
         else:

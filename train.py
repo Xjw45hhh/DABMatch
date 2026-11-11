@@ -46,9 +46,10 @@ if sys.platform.startswith("win"):
     except Exception:
         pass
 
-from data import MultiLabelDataset, collate_fn, select_rare_classes
+from data import MultiLabelDataset, collate_fn, select_rare_classes, split_reliability_holdout
 from mlgcn import build_model, build_loss, FreeMatchMultiLabel
 from mlgcn.metrics import format_report
+from mlgcn.reliability import ClasswisePseudoReliability
 
 # Single source of image normalisation stats (from the private dataset).
 DEFAULT_MEAN = [0.2318, 0.2274, 0.2761]
@@ -130,6 +131,16 @@ def add_argument(parser):
                         help="CAP negative selection budget as a fraction of the labeled negative prior")
     parser.add_argument("--pseudo_queue_size", type=int, default=2048,
                         help="maximum recent teacher predictions for exact per-class CAP quantiles")
+    parser.add_argument("--pseudo_reliability", type=str2bool, default=False,
+                        help="weight each class/sign using a labeled training holdout")
+    parser.add_argument("--reliability_holdout_ratio", type=float, default=0.0,
+                        help="fraction of the labeled subset reserved for reliability; also set for the matched control")
+    parser.add_argument("--reliability_interval", type=int, default=500,
+                        help="first refresh and refresh interval, in training steps")
+    parser.add_argument("--reliability_prior_strength", type=float, default=20.0)
+    parser.add_argument("--reliability_min_weight", type=float, default=0.25)
+    parser.add_argument("--reliability_max_false_negative_rate", type=float, default=0.10)
+    parser.add_argument("--reliability_momentum", type=float, default=0.8)
 
     # Legacy single-threshold options: accepted for old configs, unused by the dual selector.
     parser.add_argument("--time_p_init", type=float, default=0.3,
@@ -299,13 +310,14 @@ def _data_generator(seed, stream):
     return torch.Generator().manual_seed((int(seed) + stream) % (2 ** 63))
 
 
-def _save_reproducibility_metadata(args, save_path, loaders):
-    def fingerprint(names):
-        payload = json.dumps(names, ensure_ascii=False, separators=(",", ":"))
+def _save_reproducibility_metadata(args, save_path, loaders, calibration_loader=None):
+    def fingerprint(records):
+        payload = json.dumps(records, ensure_ascii=False, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     splits = {}
-    for phase, loader in zip(("labeled", "unlabeled", "val", "test"), loaders):
+    for phase, loader in zip(("labeled", "unlabeled", "val", "test", "reliability_holdout"),
+                             (*loaders, calibration_loader)):
         if loader is None:
             continue
         names = [item["file_name"] for item in loader.dataset.img_list]
@@ -315,6 +327,12 @@ def _save_reproducibility_metadata(args, save_path, loaders):
             "order_sha256": fingerprint(names),
             "loader_seed": loader.generator.initial_seed(),
         }
+    args.reliability_split_fingerprint = None
+    if calibration_loader is not None:
+        args.reliability_split_fingerprint = fingerprint([
+            sorted((item["file_name"], sorted(item["labels"])) for item in loader.dataset.img_list)
+            for loader in (loaders[0], calibration_loader)
+        ])
     metadata = {
         "seed": args.seed,
         "deterministic": torch.are_deterministic_algorithms_enabled(),
@@ -336,6 +354,8 @@ def _save_reproducibility_metadata(args, save_path, loaders):
         "data_dir": os.path.abspath(args.data_dir),
         "labeled_ratio": args.labeled_ratio,
         "split_mode": args.split_mode,
+        "reliability_holdout_ratio": args.reliability_holdout_ratio,
+        "reliability_split_fingerprint": args.reliability_split_fingerprint,
         "resume": args.resume,
         "splits": splits,
     }
@@ -386,6 +406,9 @@ def build_loaders(args):
                                   labeled_ratio=args.labeled_ratio, seed=args.seed,
                                   split_mode=args.split_mode, weak_transform=weak_tf,
                                   strong_transform=strong_tf)
+    calibration_ds = split_reliability_holdout(train_lb, args.reliability_holdout_ratio, val_tf)
+    if calibration_ds is not None and len(train_lb) < args.batch_size:
+        raise ValueError("reliability holdout leaves fewer labeled training images than batch_size")
     train_lb.load_class_embeddings(args.inp_file)
 
     val_ds = MultiLabelDataset(args.data_dir, phase=args.val_phase, is_unlabeled=False,
@@ -408,6 +431,13 @@ def build_loaders(args):
                             drop_last=False, generator=_data_generator(args.seed, 2), **dl_kwargs)
     test_loader = DataLoader(test_ds, batch_size=args.eval_batch_size, shuffle=False,
                              drop_last=False, generator=_data_generator(args.seed, 3), **dl_kwargs) if test_ds else None
+    calibration_loader = None
+    if calibration_ds is not None:
+        calibration_loader = DataLoader(
+            calibration_ds, batch_size=args.eval_batch_size, shuffle=False,
+            generator=_data_generator(args.seed, 5), **dl_kwargs,
+        )
+        print(f"[reliability] labeled training={len(train_lb)}, holdout={len(calibration_ds)}")
 
     # Per-class positive counts of the *labeled* pool, used for effective-number re-balancing
     # (P0: not the model-estimated label_hist, so the weight reflects real rarity).
@@ -441,7 +471,7 @@ def build_loaders(args):
         print(f"[data] random class embedding init: {inp.shape}")
     else:
         inp = train_lb.inp  # [C, d] GloVe embeddings or None
-    return lb_loader, ulb_loader, val_loader, test_loader, class_names, inp, label_counts
+    return lb_loader, ulb_loader, val_loader, test_loader, class_names, inp, label_counts, calibration_loader
 
 
 # --------------------------------------------------------------------------- model
@@ -504,8 +534,8 @@ def build_training_losses(args):
     return criterion, consistency_criterion
 
 
-def _resolve_adj_source(args, labeled_dataset, *, save_files=True):
-    """Always rebuild from labeled data and save the graph in the dataset root."""
+def _resolve_adj_source(args, labeled_dataset, *, save_files=True, output_dir=None):
+    """Rebuild from labeled training data; optionally save under the run directory."""
     if args.variant != "gcn":
         return None
     if labeled_dataset.is_unlabeled or labeled_dataset.phase != "train":
@@ -546,7 +576,7 @@ def _resolve_adj_source(args, labeled_dataset, *, save_files=True):
                 "labeled_ratio": labeled_dataset.labeled_ratio,
                 "split_mode": labeled_dataset.split_mode, "seed": labeled_dataset.seed}
     if save_files:
-        save_path = os.path.abspath(os.fspath(labeled_dataset.data_dir))
+        save_path = os.path.abspath(os.fspath(output_dir or labeled_dataset.data_dir))
         os.makedirs(save_path, exist_ok=True)
         graph_path = os.path.join(save_path, "custom_adj.pkl")
         with open(graph_path, "wb") as handle:
@@ -560,13 +590,15 @@ def _resolve_adj_source(args, labeled_dataset, *, save_files=True):
     return P
 
 
-def _validate_checkpoint_graph(checkpoint, args, model=None):
-    """Verify the actual graph, with legacy labeled provenance as a fallback."""
-    if args.variant != "gcn":
-        return
+def _validate_training_checkpoint(checkpoint, args, model=None):
+    """Verify the labeled holdout and the graph used by the current run."""
     saved_args = checkpoint.get("args", {})
     if not isinstance(saved_args, dict):
         saved_args = vars(saved_args) if saved_args is not None else {}
+    if saved_args.get("reliability_split_fingerprint") != args.reliability_split_fingerprint:
+        raise ValueError("checkpoint labeled reliability split does not match this run")
+    if args.variant != "gcn":
+        return
     if saved_args.get("graph_fingerprint") is not None:
         expected = getattr(args, "graph_fingerprint", None)
         if expected is None or saved_args["graph_fingerprint"] != expected:
@@ -617,6 +649,13 @@ _lb_len = 100  # placeholder overwritten in main
 
 # --------------------------------------------------------------------------- train
 def train(args):
+    if args.pseudo_reliability:
+        if not 0 < args.reliability_holdout_ratio < 1:
+            raise ValueError("enable pseudo_reliability with reliability_holdout_ratio in (0, 1)")
+        if not isinstance(args.reliability_interval, int) or args.reliability_interval < 1:
+            raise ValueError("reliability_interval must be a positive integer")
+        if args.lambda_u <= 0:
+            raise ValueError("pseudo_reliability requires lambda_u > 0")
     _configure_reproducibility(args.seed, getattr(args, "deterministic", True))
     device = torch.device(f"cuda:{args.gpu}" if torch.cuda.is_available() else "cpu")
     if not torch.cuda.is_available():
@@ -652,9 +691,12 @@ def train(args):
         from mlgcn.metrics import compute_metrics, format_report
 
         # --- data ---
-        lb_loader, ulb_loader, val_loader, test_loader, class_names, inp, label_counts = build_loaders(args)
+        (lb_loader, ulb_loader, val_loader, test_loader, class_names, inp,
+         label_counts, calibration_loader) = build_loaders(args)
+        if args.pseudo_reliability and len(ulb_loader) == 0:
+            raise ValueError("pseudo_reliability requires at least one unlabeled batch")
         _save_reproducibility_metadata(
-            args, save_path, (lb_loader, ulb_loader, val_loader, test_loader))
+            args, save_path, (lb_loader, ulb_loader, val_loader, test_loader), calibration_loader)
         global _lb_len
         _lb_len = len(lb_loader)
         print(f"[train] labeled={len(lb_loader.dataset)}, unlabeled={len(ulb_loader.dataset)}, "
@@ -676,7 +718,9 @@ def train(args):
 
         # --- model ---
         # Use exactly the labeled dataset already selected by the loader, before sampling.
-        adj_source = _resolve_adj_source(args, lb_loader.dataset)
+        adj_source = _resolve_adj_source(
+            args, lb_loader.dataset, output_dir=save_path if calibration_loader is not None else None,
+        )
         model = build_model_from_args(args, inp, args.num_classes, adj_source=adj_source).to(device)
 
         print(f"[train] model={args.variant}/{args.backbone}, params={sum(p.numel() for p in model.parameters()):,}")
@@ -691,6 +735,14 @@ def train(args):
         )
 
         # --- algorithm ---
+        reliability = None
+        if args.pseudo_reliability:
+            reliability = ClasswisePseudoReliability(
+                args.num_classes, prior_strength=args.reliability_prior_strength,
+                min_weight=args.reliability_min_weight,
+                max_false_negative_rate=args.reliability_max_false_negative_rate,
+                momentum=args.reliability_momentum, device=device,
+            )
         algo = FreeMatchMultiLabel(
             model, args.num_classes, criterion, consistency_criterion, loss_type=args.loss,
             T=args.T, hard_label=args.hard_label, ema_p=args.ema_p, ema_m=args.ema_m,
@@ -705,6 +757,7 @@ def train(args):
             pseudo_pos_fraction=args.pseudo_pos_fraction,
             pseudo_neg_fraction=args.pseudo_neg_fraction,
             pseudo_queue_size=args.pseudo_queue_size,
+            pseudo_reliability=reliability,
             time_p_init=args.time_p_init,
             thresh_q=args.thresh_q, thresh_mod_min=args.thresh_mod_min,
             thresh_lo=args.thresh_lo, thresh_hi=args.thresh_hi,
@@ -741,7 +794,7 @@ def train(args):
         resume_path = args.load_path if args.resume else None
         if resume_path and os.path.exists(resume_path):
             sd = torch.load(resume_path, map_location=device, weights_only=False)
-            _validate_checkpoint_graph(sd, args, model=algo.model)
+            _validate_training_checkpoint(sd, args, model=algo.model)
             algo.load_state_dict(sd["algorithm"] if "algorithm" in sd else sd)
             opt.load_state_dict(sd["optimizer"])
             it = algo.it
@@ -749,6 +802,14 @@ def train(args):
                 best_metric = sd["best_metric"]
             print(f"[train] resumed from {resume_path}" if resume_path != save_path + "/best.pth" else
                   f"[train] resumed from {resume_path}")
+
+        if reliability is not None:
+            reliability_path = os.path.join(save_path, "pseudo_reliability.jsonl")
+            if not it:
+                with open(reliability_path, "w", encoding="utf-8"):
+                    pass
+            print(f"[reliability] refresh every {args.reliability_interval} steps using the "
+                  f"{'EMA teacher' if args.use_ema_teacher else 'student'} in eval mode")
 
         if args.loss == "asl":
             print(
@@ -790,6 +851,17 @@ def train(args):
 
                 it += 1
                 global_step += 1
+                if reliability is not None and it >= max(
+                    args.reliability_interval, reliability.last_step + args.reliability_interval,
+                ):
+                    algo.refresh_pseudo_reliability(calibration_loader)
+                    report = {"step": it, "class_names": class_names, **reliability.report()}
+                    with open(reliability_path, "a", encoding="utf-8") as handle:
+                        handle.write(json.dumps(report, ensure_ascii=False, allow_nan=False) + "\n")
+                    print(f"[reliability] it {it} | " + ", ".join(
+                        f"{name}: +{positive:.3f}/-{negative:.3f}"
+                        for name, positive, negative in zip(class_names, report["pos_weight"], report["neg_weight"])
+                    ))
                 if global_step % args.num_log_iter == 0:
                     print(f"[train] epoch {epoch} it {it} "
                           f"| sup {log_dict['sup_loss']:.4f} unsup {log_dict['unsup_loss']:.4f} "
@@ -833,7 +905,7 @@ def train(args):
         if os.path.exists(best_path):
             print("[train] loading best model for final eval")
             sd = torch.load(best_path, map_location=device, weights_only=False)
-            _validate_checkpoint_graph(sd, args, model=algo.model)
+            _validate_training_checkpoint(sd, args, model=algo.model)
             algo.load_state_dict(sd["algorithm"])
         metrics, _, _ = algo.evaluate(
             val_loader, use_ema=args.eval_with_ema, eval_name="eval")

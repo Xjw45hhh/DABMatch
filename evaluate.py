@@ -28,7 +28,7 @@ if sys.platform.startswith("win"):
     except Exception:
         pass
 
-from data import MultiLabelDataset, collate_fn, select_rare_classes
+from data import MultiLabelDataset, collate_fn, select_rare_classes, split_reliability_holdout
 from mlgcn import build_model, compute_metrics, format_report
 from mlgcn.metrics import compute_logit_stats
 
@@ -53,6 +53,8 @@ def get_args():
     p.add_argument("--num_workers", type=int, default=4)
     p.add_argument("--img_size", type=int, default=224)
     p.add_argument("--labeled_ratio", type=float, default=0.2)
+    p.add_argument("--reliability_holdout_ratio", type=float, default=0.0,
+                   help="fraction of labeled pool reserved for reliability calibration")
     p.add_argument("--split_mode", type=str, default="by_prefix", choices=["random", "by_prefix"])
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--rare_class_ids", type=str, default="")
@@ -80,7 +82,7 @@ def main():
         for k in (
             "num_classes", "backbone", "variant", "gcn_t", "img_size", "data_dir",
             "embedding", "emb_model", "labeled_ratio", "split_mode", "seed",
-            "rare_class_ids", "rare_class_quantile",
+            "rare_class_ids", "rare_class_quantile", "reliability_holdout_ratio",
         ):
             value = saved_args.get(k) if isinstance(saved_args, dict) else getattr(saved_args, k, None)
             if value is not None:
@@ -107,6 +109,7 @@ def main():
         args.data_dir, phase="train", is_unlabeled=False,
         labeled_ratio=args.labeled_ratio, seed=args.seed, split_mode=args.split_mode,
     )
+    split_reliability_holdout(train_lb, args.reliability_holdout_ratio)
     label_counts = np.zeros(train_lb.num_classes, dtype=np.float32)
     for item in train_lb.img_list:
         for class_id in item["labels"]:
