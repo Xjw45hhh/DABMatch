@@ -2,9 +2,9 @@
 # Main config: FreeMatch + ML-GCN + ASL, ResNet (4GB-friendly)
 # Usage:  python train.py --c configs/freematch_mlgcn.yaml
 # =============================================================================
-data_dir: "dataset/custom_multi"
-adj_file: "dataset/custom_multi/custom_adj.pkl"
-inp_file: "dataset/custom_multi/custom_glove_word2vec.pkl"
+data_dir: "dataset/custom_multi_grouped"
+adj_file: "dataset/custom_multi_grouped/custom_adj.pkl"
+inp_file: "dataset/custom_multi_grouped/custom_glove_word2vec.pkl"
 num_classes: 15
 labeled_ratio: 0.2
 split_mode: "by_prefix"
@@ -14,7 +14,7 @@ variant: "gcn"
 pretrained: True
 gcn_t: 0.4
 
-loss: "asl"
+loss: "bce"
 asl_gamma_neg: 4.0
 asl_gamma_pos: 0.0
 asl_clip: 0.05
@@ -56,7 +56,7 @@ hard_label: False
 T: 0.5
 ema_p: 0.999              # 概率统计/公平性状态的 EMA 动量
 conf_pow: 2.0             # 一致性置信度软权重指数，正负伪标签均使用各自置信度
-unsup_class_balance: true # 伪标签的尾部感知重加权
+unsup_class_balance: False # 伪标签的尾部感知重加权
 fairness_weight: 0.15     # 熵正则公平项权重
 fairness_class_weight_max: 20.0
 
