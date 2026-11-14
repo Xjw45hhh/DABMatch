@@ -32,8 +32,6 @@ Key design
 import json
 import os
 import random
-from collections import Counter
-from copy import copy
 
 import numpy as np
 import pickle
@@ -144,73 +142,6 @@ class MultiLabelDataset(Dataset):
         target[item["labels"]] = 1.0
         # Tensor[3, H, W]   numpy[C]
         return img, target
-
-
-def split_reliability_holdout(labeled_dataset, ratio, calibration_transform=None):
-    """Reserve a seeded subset of the labeled training pool for calibration.
-
-    Prefer a holdout with proportional class counts among seeded candidates. Each
-    represented class keeps a training positive, and both views keep their original
-    order. A zero ratio leaves the dataset intact.
-    """
-    if not 0 <= ratio < 1:
-        raise ValueError("reliability_holdout_ratio must be in [0, 1)")
-    if ratio == 0:
-        return None
-    if labeled_dataset.phase != "train" or labeled_dataset.is_unlabeled:
-        raise ValueError("reliability holdout requires the labeled training dataset")
-
-    records = labeled_dataset.img_list
-    holdout_size = max(1, round(len(records) * ratio))
-    if holdout_size >= len(records):
-        raise ValueError("reliability holdout must leave at least one labeled training image")
-    if len({item["file_name"] for item in records}) != len(records):
-        raise ValueError("reliability holdout requires unique filenames in the labeled training pool")
-
-    labels = [set(item["labels"]) for item in records]
-    positives = Counter(label for label_set in labels for label in label_set)
-    expected = {label: count * holdout_size / len(records) for label, count in positives.items()}
-    rng = random.Random(labeled_dataset.seed)
-    order = list(range(len(records)))
-    held_out = None
-    best_score = float("inf")
-    largest = 0
-    for _ in range(24):
-        rng.shuffle(order)
-        selected = set()
-        calibration_positives = Counter()
-        for index in order:
-            if any(calibration_positives[label] + 1 >= positives[label] for label in labels[index]):
-                continue
-            selected.add(index)
-            calibration_positives.update(labels[index])
-            if len(selected) == holdout_size:
-                break
-        largest = max(largest, len(selected))
-        if len(selected) < holdout_size:
-            continue
-
-        score = 0.0
-        for label, target in expected.items():
-            observed = calibration_positives[label]
-            score += (observed - target) ** 2 / (target + 1)
-            if observed == 0 and target >= 1 and positives[label] >= 2:
-                score += 1
-        if score < best_score:
-            held_out, best_score = selected, score
-        if best_score == 0:
-            break
-    if held_out is None:
-        raise ValueError(
-            f"the largest reliability holdout found has {largest} of {holdout_size} requested images "
-            "while preserving training class coverage; reduce reliability_holdout_ratio"
-        )
-
-    calibration = copy(labeled_dataset)
-    calibration.weak_transform = calibration_transform
-    calibration.img_list = [item for index, item in enumerate(records) if index in held_out]
-    labeled_dataset.img_list = [item for index, item in enumerate(records) if index not in held_out]
-    return calibration
 
 
 def collate_fn(batch):
