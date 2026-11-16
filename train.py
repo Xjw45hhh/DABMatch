@@ -27,6 +27,7 @@ import platform
 import random
 import sys
 import time
+from collections.abc import Mapping
 
 # cuBLAS reads this when CUDA handles are first created, including in the runner.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -122,10 +123,14 @@ def add_argument(parser):
                         help="CAP-inspired class-prior quantiles or fixed positive/negative thresholds")
     parser.add_argument("--pseudo_pos_threshold", type=float, default=0.95,
                         help="CAP positive-confidence floor, or fixed positive threshold")
+    parser.add_argument("--pseudo_pos_threshold_by_class", type=str, default=None,
+                        help='JSON object overriding the positive threshold by class name or id, e.g. {"person":0.85}')
     parser.add_argument("--pseudo_neg_threshold", type=float, default=0.05,
                         help="CAP negative-confidence ceiling, or fixed negative threshold")
     parser.add_argument("--pseudo_pos_fraction", type=float, default=0.5,
                         help="CAP positive selection budget as a fraction of the labeled class prior")
+    parser.add_argument("--pseudo_pos_fraction_by_class", type=str, default=None,
+                        help='JSON object overriding the positive fraction by class name or id, e.g. {"door":0.75}')
     parser.add_argument("--pseudo_neg_fraction", type=float, default=0.5,
                         help="CAP negative selection budget as a fraction of the labeled negative prior")
     parser.add_argument("--pseudo_queue_size", type=int, default=2048,
@@ -276,6 +281,35 @@ def str2bool(v):
     if isinstance(v, bool):
         return v
     return v.lower() in ("1", "true", "yes", "on")
+
+
+def _resolve_class_overrides(overrides, class_names, option_name):
+    """Resolve a YAML mapping or CLI JSON object to the dataset's class IDs."""
+    if overrides is None:
+        return {}
+    if isinstance(overrides, str):
+        try:
+            overrides = json.loads(overrides)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{option_name} must be a JSON object on the CLI") from exc
+    if not isinstance(overrides, Mapping):
+        raise ValueError(f"{option_name} must map class names or IDs to values")
+
+    name_to_id = {name: i for i, name in enumerate(class_names)}
+    resolved = {}
+    for key, value in overrides.items():
+        if isinstance(key, str) and key in name_to_id:
+            class_id = name_to_id[key]
+        elif type(key) is int or (isinstance(key, str) and key.isdecimal()):
+            class_id = int(key)
+        else:
+            raise ValueError(f"{option_name}: unknown class {key!r}")
+        if not 0 <= class_id < len(class_names):
+            raise ValueError(f"{option_name}: class ID {class_id} is out of range")
+        if class_id in resolved:
+            raise ValueError(f"{option_name}: duplicate class {class_names[class_id]!r}")
+        resolved[class_id] = value
+    return resolved
 
 
 def _configure_reproducibility(seed, deterministic=True):
@@ -653,6 +687,14 @@ def train(args):
 
         # --- data ---
         lb_loader, ulb_loader, val_loader, test_loader, class_names, inp, label_counts = build_loaders(args)
+        positive_threshold_by_class = _resolve_class_overrides(
+            getattr(args, "pseudo_pos_threshold_by_class", None), class_names,
+            "pseudo_pos_threshold_by_class",
+        )
+        positive_fraction_by_class = _resolve_class_overrides(
+            getattr(args, "pseudo_pos_fraction_by_class", None), class_names,
+            "pseudo_pos_fraction_by_class",
+        )
         _save_reproducibility_metadata(
             args, save_path, (lb_loader, ulb_loader, val_loader, test_loader))
         global _lb_len
@@ -701,8 +743,10 @@ def train(args):
             labeled_size=len(lb_loader.dataset),
             pseudo_threshold_mode=args.pseudo_threshold_mode,
             pseudo_pos_threshold=args.pseudo_pos_threshold,
+            pseudo_pos_threshold_by_class=positive_threshold_by_class,
             pseudo_neg_threshold=args.pseudo_neg_threshold,
             pseudo_pos_fraction=args.pseudo_pos_fraction,
+            pseudo_pos_fraction_by_class=positive_fraction_by_class,
             pseudo_neg_fraction=args.pseudo_neg_fraction,
             pseudo_queue_size=args.pseudo_queue_size,
             time_p_init=args.time_p_init,
@@ -723,6 +767,14 @@ def train(args):
             f"pos_confidence={args.pseudo_pos_threshold} neg_confidence={args.pseudo_neg_threshold} "
             f"queue_size={args.pseudo_queue_size}"
         )
+        for name, overrides in (("pos_confidence", positive_threshold_by_class),
+                                ("pos_fraction", positive_fraction_by_class)):
+            if overrides:
+                class_values = ", ".join(
+                    f"{class_names[class_id]}[{class_id}]={value}"
+                    for class_id, value in sorted(overrides.items())
+                )
+                print(f"[pseudo] {name}_overrides: {class_values}")
 
         # --- optimizer / scheduler ---
         opt, sched = build_optimizer(args, model)
