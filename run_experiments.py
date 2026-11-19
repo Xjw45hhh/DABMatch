@@ -15,6 +15,8 @@ Usage
 
     # only run a subset
     python run_experiments.py --only A_sup_mlgcn_bce,C_ssl_mlgcn,H_weak_sup_bce --out_csv bce_results_summary.csv
+    python run_experiments.py --only C_cap_ref,C_cap_person085,C_cap_door075,C_cap_person085_door075 --out_csv person_door_ablation.csv
+    python run_experiments.py --only C_cap_ref,C_cap_rescue_pos2 --out_csv rescue_pos_loss_ablation.csv
     python run_experiments.py --only B_sup_mlgcn_asl,D_ssl_mlgcn,H_weak_sup_asl,E_ssl_gap_asl,F_ssl_gmp_asl --out_csv grouped_results_summary.csv
     python run_experiments.py --only D_ssl_mlgcn,D_ssl_expend --out_csv expend_results.csv
     python run_experiments.py --only D_ssl_mlgcn,D_ssl_fixed,H_weak_sup_asl --out_csv grouped_cap_results.csv
@@ -61,6 +63,31 @@ def build_matrix():
     M["C_ssl_mlgcn"] = ("SSL FreeMatch+ML-GCN, BCE loss           ", {
         "loss": "bce",
         "save_name": "C_baseline_grouped_bce",
+    })
+
+    # Explicitly replace both mappings so each comparison isolates its intended change.
+    for name, description, pos_thresholds, pos_fractions in (
+        ("C_cap_ref", "CAP + BCE: global positive settings", {}, {}),
+        ("C_cap_person085", "CAP + BCE: person positive floor 0.85", {"person": 0.85}, {}),
+        ("C_cap_door075", "CAP + BCE: door positive fraction 0.75", {}, {"door": 0.75}),
+        ("C_cap_person085_door075", "CAP + BCE: person floor 0.85 and door fraction 0.75",
+         {"person": 0.85}, {"door": 0.75}),
+    ):
+        M[name] = (description, {
+            "loss": "bce",
+            "pseudo_threshold_mode": "cap",
+            "pseudo_pos_threshold": 0.95,
+            "pseudo_pos_fraction": 0.5,
+            "pseudo_pos_threshold_by_class": pos_thresholds,
+            "pseudo_pos_fraction_by_class": pos_fractions,
+            "sup_pos_loss_multiplier_by_class": {},
+            "save_name": name,
+        })
+
+    M["C_cap_rescue_pos2"] = ("CAP + BCE: double the supervised rescue equipment positive loss", {
+        **M["C_cap_ref"][1],
+        "sup_pos_loss_multiplier_by_class": {"rescue equipment": 2.0},
+        "save_name": "C_cap_rescue_pos2",
     })
 
     M["D_ssl_mlgcn"] = ("SSL FreeMatch+ML-GCN, ASL loss (full)    ", {

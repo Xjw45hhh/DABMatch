@@ -35,8 +35,7 @@ eval_with_ema: True    # 是否用EMA模型验证、测试和选择best.pth
 # fixed：只使用以下固定正/负阈值，便于消融。两种模式均在每个类别独立选择。
 pseudo_threshold_mode: "cap"
 pseudo_pos_threshold: 0.95  # cap 正阈值下界；fixed 正阈值
-pseudo_pos_threshold_by_class:  # 按类别覆盖正阈值下界或固定正阈值
-  person: 0.85
+pseudo_pos_threshold_by_class: {}  # 按类别覆盖正阈值下界或固定正阈值{"person": 0.85}
 pseudo_neg_threshold: 0.05  # cap 负阈值上界；fixed 负阈值
 pseudo_pos_fraction: 0.5    # cap 正类预算 = 该类 labeled 正先验 × 此比例
 pseudo_pos_fraction_by_class: {}  # 按类别覆盖正类比例，例如 {door: 0.75}
@@ -87,6 +86,7 @@ metric: "eval/mAP"
 
 #P0_1 有效样本数权重
 use_class_balancing: True
+sup_pos_loss_multiplier_by_class: {}  # 仅额外乘到真实正标签的监督损失，例如 {"rescue equipment": 2.0}
 # P0-2 稀有类过采样
 oversample: False
 

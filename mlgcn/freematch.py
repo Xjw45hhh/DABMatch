@@ -23,6 +23,8 @@ This module is framework-agnostic: it exposes a ``FreeMatchMultiLabel`` class wi
 semilearn framework, so it is easy to run on a small (4 GB) GPU with a standalone train.py.
 """
 import copy
+from collections.abc import Mapping
+from numbers import Integral, Real
 
 import numpy as np
 import torch
@@ -100,7 +102,8 @@ class FreeMatchMultiLabel:
                  pseudo_threshold_mode="fixed", pseudo_pos_threshold=0.95,
                  pseudo_neg_threshold=0.05, pseudo_pos_fraction=0.5,
                  pseudo_neg_fraction=0.5, pseudo_queue_size=2048, labeled_size=None,
-                 pseudo_pos_threshold_by_class=None, pseudo_pos_fraction_by_class=None):
+                 pseudo_pos_threshold_by_class=None, pseudo_pos_fraction_by_class=None,
+                 sup_pos_loss_multiplier_by_class=None):
         self.model = model
         self.ema_model = copy.deepcopy(model)
         self.num_classes = num_classes
@@ -156,6 +159,9 @@ class FreeMatchMultiLabel:
             self.label_counts = torch.ones((num_classes,), dtype=torch.float32, device=device)
         self.asl_warmup_ratio = asl_warmup_ratio
         self.device = device
+        self._sup_pos_loss_multipliers = self._build_sup_pos_loss_multipliers(
+            sup_pos_loss_multiplier_by_class
+        )
         self.use_amp = use_amp
         self.log = logger
 
@@ -292,11 +298,37 @@ class FreeMatchMultiLabel:
                 torch.ones((), device=targets.device, dtype=targets.dtype),
             )
 
+    def _build_sup_pos_loss_multipliers(self, overrides):
+        if overrides is None:
+            return None
+        if not isinstance(overrides, Mapping):
+            raise ValueError("sup_pos_loss_multiplier_by_class must map class IDs to multipliers")
+        multipliers = [1.0] * self.num_classes
+        max_multiplier = torch.finfo(torch.float32).max
+        for class_id, value in overrides.items():
+            if (isinstance(class_id, bool) or not isinstance(class_id, Integral)
+                    or not 0 <= class_id < self.num_classes):
+                raise ValueError(f"sup_pos_loss_multiplier_by_class has invalid class ID: {class_id!r}")
+            if (isinstance(value, bool) or not isinstance(value, Real)
+                    or not 0 <= value <= max_multiplier):
+                raise ValueError(
+                    f"sup_pos_loss_multiplier_by_class[{class_id}] must be finite and nonnegative in float32"
+                )
+            multipliers[class_id] = float(value)
+        if all(value == 1.0 for value in multipliers):
+            return None
+        return torch.tensor(multipliers, dtype=torch.float32, device=self.device)
+
     def _sup_loss(self, logits_x_lb, y_lb):
         """Supervised ASL/BCE with optional effective-number class weights."""
         per_elem = self._loss_matrix(logits_x_lb, y_lb)
         weight = self._target_weight(y_lb)
-        return (per_elem * weight).sum() / weight.sum().clamp(min=1.0)
+        weighted_loss = per_elem * weight
+        if self._sup_pos_loss_multipliers is not None:
+            # Scale only the supervised numerator for selected ground-truth positives.
+            multiplier = torch.where(y_lb > 0.5, self._sup_pos_loss_multipliers, 1.0)
+            weighted_loss = weighted_loss * multiplier
+        return weighted_loss.sum() / weight.sum().clamp(min=1.0)
 
     def _pseudo_label_loss(self, logits_s, pseudo_targets, probs_w, pos_mask, neg_mask):
         """Balance selected signs so numerous negatives cannot swamp positives.

@@ -106,6 +106,10 @@ def add_argument(parser):
                         help="legacy compatibility option; unused by soft BCE consistency")
 
     parser.add_argument("--use_class_balancing", type=str2bool, default=True)
+    parser.add_argument(
+        "--sup_pos_loss_multiplier_by_class", type=str, default=None,
+        help='JSON object multiplying supervised positive loss by class name or ID, e.g. {"rescue equipment":2.0}',
+    )
     parser.add_argument("--oversample", type=str2bool, default=False,
                         help="class-balanced over-sampling (effective-number) of labeled data")
     parser.add_argument("--cb_beta", type=float, default=0.999,
@@ -695,6 +699,10 @@ def train(args):
             getattr(args, "pseudo_pos_fraction_by_class", None), class_names,
             "pseudo_pos_fraction_by_class",
         )
+        sup_pos_loss_multiplier_by_class = _resolve_class_overrides(
+            getattr(args, "sup_pos_loss_multiplier_by_class", None), class_names,
+            "sup_pos_loss_multiplier_by_class",
+        )
         _save_reproducibility_metadata(
             args, save_path, (lb_loader, ulb_loader, val_loader, test_loader))
         global _lb_len
@@ -739,6 +747,7 @@ def train(args):
             use_ema_teacher=args.use_ema_teacher, use_quantile=args.use_quantile,
             clip_thresh=args.clip_thresh, lambda_u=args.lambda_u, lambda_e=args.lambda_e,
             use_class_balancing=args.use_class_balancing, asl_warmup_ratio=args.asl_warmup_ratio,
+            sup_pos_loss_multiplier_by_class=sup_pos_loss_multiplier_by_class,
             label_counts=label_counts, cb_beta=args.cb_beta,
             labeled_size=len(lb_loader.dataset),
             pseudo_threshold_mode=args.pseudo_threshold_mode,
@@ -761,6 +770,12 @@ def train(args):
         algo.class_names = class_names
         algo.rare_class_ids = rare_ids
         algo.num_train_iter = args.num_train_iter or (args.epochs * len(lb_loader))
+        if sup_pos_loss_multiplier_by_class:
+            class_values = ", ".join(
+                f"{class_names[class_id]}[{class_id}]={value}"
+                for class_id, value in sorted(sup_pos_loss_multiplier_by_class.items())
+            )
+            print(f"[train] supervised positive loss multipliers: {class_values}")
         print(
             f"[pseudo] mode={args.pseudo_threshold_mode} "
             f"pos_fraction={args.pseudo_pos_fraction} neg_fraction={args.pseudo_neg_fraction} "
