@@ -3,7 +3,7 @@
 
 The CAP-inspired mode uses labeled class frequencies and score quantiles:
     tau_pos[c] = max(pos_floor[c], Q_c(1 - eta_pos[c] * prior[c]))
-    tau_neg[c] = min(neg_ceiling, Q_c(eta_neg * (1 - prior[c])))
+    tau_neg[c] = min(neg_ceiling[c], Q_c(eta_neg[c] * (1 - prior[c])))
 Reference: Xie et al., Class-Distribution-Aware Pseudo-Labeling for
 Semi-Supervised Multi-Label Learning, NeurIPS 2023, Sec. 3.3.
 https://arxiv.org/abs/2305.02795
@@ -26,13 +26,18 @@ class DualThresholdSelector:
     no prior and is useful for an ablation of the distribution-aware thresholds.
     ``positive_threshold_by_class`` overrides the positive bound by class ID.
     ``positive_fraction_by_class`` overrides the positive fraction by class ID.
+    ``negative_threshold_by_class`` overrides the negative bound by class ID.
+    ``negative_fraction_by_class`` overrides the negative fraction by class ID.
+    A zero fraction disables that sign for its class in either mode.
     """
 
     def __init__(self, num_classes, mode="fixed", positive_threshold=0.95,
                  negative_threshold=0.05, positive_fraction=0.5,
                  negative_fraction=0.5, positive_prior=None, queue_size=2048,
                  device="cpu", positive_threshold_by_class=None,
-                 positive_fraction_by_class=None):
+                 positive_fraction_by_class=None,
+                 negative_threshold_by_class=None,
+                 negative_fraction_by_class=None):
         if not isinstance(num_classes, int) or num_classes < 1:
             raise ValueError("num_classes must be a positive integer")
         if mode not in ("cap", "fixed"):
@@ -59,6 +64,14 @@ class DualThresholdSelector:
             positive_fraction_by_class, "positive_fraction_by_class", self.positive_fraction,
             fraction=True,
         )
+        self._negative_threshold_by_class = self._normalize_class_overrides(
+            negative_threshold_by_class, "negative_threshold_by_class", self.negative_threshold,
+            negative=True,
+        )
+        self._negative_fraction_by_class = self._normalize_class_overrides(
+            negative_fraction_by_class, "negative_fraction_by_class", self.negative_fraction,
+            fraction=True,
+        )
         self._positive_bounds = torch.tensor(
             [self._positive_threshold_by_class.get(c, self.positive_threshold)
              for c in range(num_classes)],
@@ -71,6 +84,19 @@ class DualThresholdSelector:
         self._positive_fractions = torch.tensor(positive_fractions, device=self.device,
                                                 dtype=torch.float32)
         self._positive_enabled = torch.tensor([value > 0 for value in positive_fractions],
+                                              device=self.device, dtype=torch.bool)
+        self._negative_bounds = torch.tensor(
+            [self._negative_threshold_by_class.get(c, self.negative_threshold)
+             for c in range(num_classes)],
+            device=self.device, dtype=torch.float32,
+        )
+        negative_fractions = [
+            self._negative_fraction_by_class.get(c, self.negative_fraction)
+            for c in range(num_classes)
+        ]
+        self._negative_fractions = torch.tensor(negative_fractions, device=self.device,
+                                                dtype=torch.float32)
+        self._negative_enabled = torch.tensor([value > 0 for value in negative_fractions],
                                               device=self.device, dtype=torch.bool)
         self.positive_prior = None
         if positive_prior is not None:
@@ -85,7 +111,8 @@ class DualThresholdSelector:
         self.probs_queue = torch.empty((0, num_classes), device=self.device, dtype=torch.float32)
         self.num_updates = 0
 
-    def _normalize_class_overrides(self, overrides, name, default, *, fraction=False):
+    def _normalize_class_overrides(self, overrides, name, default, *, fraction=False,
+                                   negative=False):
         if overrides is None:
             return {}
         if not isinstance(overrides, Mapping):
@@ -95,10 +122,16 @@ class DualThresholdSelector:
             if (isinstance(class_id, bool) or not isinstance(class_id, Integral)
                     or not 0 <= class_id < self.num_classes):
                 raise ValueError(f"{name} has invalid class ID: {class_id!r}")
-            lower_bound = 0.0 if fraction else 0.5
-            if (isinstance(value, bool) or not isinstance(value, Real)
-                    or not lower_bound <= value <= 1.0 or (not fraction and value == lower_bound)):
-                interval = "[0, 1]" if fraction else "(0.5, 1]"
+            if fraction:
+                interval = "[0, 1]"
+            else:
+                interval = "[0, 0.5)" if negative else "(0.5, 1]"
+            if isinstance(value, bool) or not isinstance(value, Real):
+                raise ValueError(f"{name}[{class_id}] must be in {interval}")
+            in_range = (0.0 <= value <= 1.0) if fraction else (
+                (0.0 <= value < 0.5) if negative else (0.5 < value <= 1.0)
+            )
+            if not in_range or not math.isfinite(value):
                 raise ValueError(f"{name}[{class_id}] must be in {interval}")
             if value != default:
                 normalized[int(class_id)] = float(value)
@@ -143,11 +176,10 @@ class DualThresholdSelector:
     def thresholds(self):
         """Return ``(positive, negative)`` threshold vectors, both [C]."""
         positive = self._positive_bounds.clone()
-        negative = torch.full((self.num_classes,), self.negative_threshold,
-                              device=self.device, dtype=torch.float32)
+        negative = self._negative_bounds.clone()
         if self.mode == "cap" and self.probs_queue.shape[0]:
             positive_q = 1.0 - self._positive_fractions * self.positive_prior
-            negative_q = self.negative_fraction * (1.0 - self.positive_prior)
+            negative_q = self._negative_fractions * (1.0 - self.positive_prior)
             positive = torch.maximum(positive, self._quantile(positive_q))
             negative = torch.minimum(negative, self._quantile(negative_q))
         return positive, negative
@@ -158,23 +190,23 @@ class DualThresholdSelector:
         probabilities = self._probabilities(probabilities)
         positive, negative = self.thresholds()
         pos_mask = (probabilities >= positive[None, :]) & self._positive_enabled[None, :]
-        neg_mask = probabilities <= negative[None, :]
+        neg_mask = (probabilities <= negative[None, :]) & self._negative_enabled[None, :]
         if self.mode == "cap":
             pos_mask &= (self.positive_prior > 0)[None, :]
             neg_mask &= (self.positive_prior < 1)[None, :]
-        if self.negative_fraction == 0:
-            neg_mask.zero_()
         return pos_mask, neg_mask
 
     def state_dict(self):
         return {
-            "version": 3, "mode": self.mode, "num_classes": self.num_classes,
+            "version": 4, "mode": self.mode, "num_classes": self.num_classes,
             "positive_threshold": self.positive_threshold,
             "positive_threshold_by_class": self._positive_threshold_by_class.copy(),
             "negative_threshold": self.negative_threshold,
+            "negative_threshold_by_class": self._negative_threshold_by_class.copy(),
             "positive_fraction": self.positive_fraction,
             "positive_fraction_by_class": self._positive_fraction_by_class.copy(),
             "negative_fraction": self.negative_fraction,
+            "negative_fraction_by_class": self._negative_fraction_by_class.copy(),
             "queue_size": self.queue_size,
             "positive_prior": (
                 self.positive_prior.detach().cpu().clone() if self.positive_prior is not None else None
@@ -187,7 +219,7 @@ class DualThresholdSelector:
         """Resume only with matching selection settings and labeled frequencies."""
         current = self.state_dict()
         version = state.get("version")
-        if version not in (1, 2, current["version"]):
+        if version not in (1, 2, 3, current["version"]):
             raise ValueError("pseudo-label selector checkpoint mismatch: version")
         for key in ("mode", "num_classes", "queue_size"):
             if state.get(key) != current[key]:
@@ -196,14 +228,16 @@ class DualThresholdSelector:
                     "negative_fraction"):
             if key not in state or not math.isclose(float(state[key]), current[key], rel_tol=1e-7):
                 raise ValueError(f"pseudo-label selector checkpoint mismatch: {key}")
-        for key, since, default, fraction in (
-            ("positive_threshold_by_class", 2, self.positive_threshold, False),
-            ("positive_fraction_by_class", 3, self.positive_fraction, True),
+        for key, since, default, fraction, negative in (
+            ("positive_threshold_by_class", 2, self.positive_threshold, False, False),
+            ("positive_fraction_by_class", 3, self.positive_fraction, True, False),
+            ("negative_threshold_by_class", 4, self.negative_threshold, False, True),
+            ("negative_fraction_by_class", 4, self.negative_fraction, True, False),
         ):
             if version >= since and key not in state:
                 raise ValueError(f"pseudo-label selector checkpoint mismatch: {key}")
             stored_overrides = self._normalize_class_overrides(
-                state.get(key), key, default, fraction=fraction,
+                state.get(key), key, default, fraction=fraction, negative=negative,
             )
             current_overrides = current[key]
             if stored_overrides.keys() != current_overrides.keys() or any(

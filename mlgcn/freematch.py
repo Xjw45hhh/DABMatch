@@ -103,7 +103,8 @@ class FreeMatchMultiLabel:
                  pseudo_neg_threshold=0.05, pseudo_pos_fraction=0.5,
                  pseudo_neg_fraction=0.5, pseudo_queue_size=2048, labeled_size=None,
                  pseudo_pos_threshold_by_class=None, pseudo_pos_fraction_by_class=None,
-                 sup_pos_loss_multiplier_by_class=None):
+                 sup_pos_loss_multiplier_by_class=None,
+                 pseudo_neg_threshold_by_class=None, pseudo_neg_fraction_by_class=None):
         self.model = model
         self.ema_model = copy.deepcopy(model)
         self.num_classes = num_classes
@@ -186,6 +187,8 @@ class FreeMatchMultiLabel:
             positive_prior=positive_prior, queue_size=pseudo_queue_size, device=device,
             positive_threshold_by_class=pseudo_pos_threshold_by_class,
             positive_fraction_by_class=pseudo_pos_fraction_by_class,
+            negative_threshold_by_class=pseudo_neg_threshold_by_class,
+            negative_fraction_by_class=pseudo_neg_fraction_by_class,
         )
 
     # ------------------------------------------------------------------ utils

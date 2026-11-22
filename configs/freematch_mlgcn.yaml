@@ -37,9 +37,11 @@ pseudo_threshold_mode: "cap"
 pseudo_pos_threshold: 0.95  # cap 正阈值下界；fixed 正阈值
 pseudo_pos_threshold_by_class: {}  # 按类别覆盖正阈值下界或固定正阈值{"person": 0.85}
 pseudo_neg_threshold: 0.05  # cap 负阈值上界；fixed 负阈值
+pseudo_neg_threshold_by_class: {}  # 按类别覆盖负阈值上界或固定负阈值，例如 {person: 0.000001}
 pseudo_pos_fraction: 0.5    # cap 正类预算 = 该类 labeled 正先验 × 此比例
 pseudo_pos_fraction_by_class: {}  # 按类别覆盖正类比例，例如 {door: 0.75}
 pseudo_neg_fraction: 0.5    # cap 负类预算 = 该类 labeled 负先验 × 此比例
+pseudo_neg_fraction_by_class: {}  # 按类别覆盖负类比例，例如 {container: 0.25, person: 0.25, "rescue equipment": 0.25}；0 关闭该类负侧
 pseudo_queue_size: 2048    # 保存最近 2048 个无标签教师预测，用于精确分位数
 
 # ---- 一致性目标/软权重与公平性正则 ----

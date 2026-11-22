@@ -131,12 +131,16 @@ def add_argument(parser):
                         help='JSON object overriding the positive threshold by class name or id, e.g. {"person":0.85}')
     parser.add_argument("--pseudo_neg_threshold", type=float, default=0.05,
                         help="CAP negative-confidence ceiling, or fixed negative threshold")
+    parser.add_argument("--pseudo_neg_threshold_by_class", type=str, default=None,
+                        help='JSON object overriding the negative threshold by class name or id, e.g. {"person":0.01}')
     parser.add_argument("--pseudo_pos_fraction", type=float, default=0.5,
                         help="CAP positive selection budget as a fraction of the labeled class prior")
     parser.add_argument("--pseudo_pos_fraction_by_class", type=str, default=None,
                         help='JSON object overriding the positive fraction by class name or id, e.g. {"door":0.75}')
     parser.add_argument("--pseudo_neg_fraction", type=float, default=0.5,
                         help="CAP negative selection budget as a fraction of the labeled negative prior")
+    parser.add_argument("--pseudo_neg_fraction_by_class", type=str, default=None,
+                        help='JSON object overriding the negative fraction by class name or id, e.g. {"person":0.25}')
     parser.add_argument("--pseudo_queue_size", type=int, default=2048,
                         help="maximum recent teacher predictions for exact per-class CAP quantiles")
 
@@ -699,6 +703,14 @@ def train(args):
             getattr(args, "pseudo_pos_fraction_by_class", None), class_names,
             "pseudo_pos_fraction_by_class",
         )
+        negative_threshold_by_class = _resolve_class_overrides(
+            getattr(args, "pseudo_neg_threshold_by_class", None), class_names,
+            "pseudo_neg_threshold_by_class",
+        )
+        negative_fraction_by_class = _resolve_class_overrides(
+            getattr(args, "pseudo_neg_fraction_by_class", None), class_names,
+            "pseudo_neg_fraction_by_class",
+        )
         sup_pos_loss_multiplier_by_class = _resolve_class_overrides(
             getattr(args, "sup_pos_loss_multiplier_by_class", None), class_names,
             "sup_pos_loss_multiplier_by_class",
@@ -754,9 +766,11 @@ def train(args):
             pseudo_pos_threshold=args.pseudo_pos_threshold,
             pseudo_pos_threshold_by_class=positive_threshold_by_class,
             pseudo_neg_threshold=args.pseudo_neg_threshold,
+            pseudo_neg_threshold_by_class=negative_threshold_by_class,
             pseudo_pos_fraction=args.pseudo_pos_fraction,
             pseudo_pos_fraction_by_class=positive_fraction_by_class,
             pseudo_neg_fraction=args.pseudo_neg_fraction,
+            pseudo_neg_fraction_by_class=negative_fraction_by_class,
             pseudo_queue_size=args.pseudo_queue_size,
             time_p_init=args.time_p_init,
             thresh_q=args.thresh_q, thresh_mod_min=args.thresh_mod_min,
@@ -783,7 +797,9 @@ def train(args):
             f"queue_size={args.pseudo_queue_size}"
         )
         for name, overrides in (("pos_confidence", positive_threshold_by_class),
-                                ("pos_fraction", positive_fraction_by_class)):
+                                ("pos_fraction", positive_fraction_by_class),
+                                ("neg_confidence", negative_threshold_by_class),
+                                ("neg_fraction", negative_fraction_by_class)):
             if overrides:
                 class_values = ", ".join(
                     f"{class_names[class_id]}[{class_id}]={value}"

@@ -15,13 +15,11 @@ Usage
 
     # only run a subset
     python run_experiments.py --only A_sup_mlgcn_bce,C_ssl_mlgcn,H_weak_sup_bce --out_csv bce_results_summary.csv
-    python run_experiments.py --only C_cap_ref,C_cap_person085,C_cap_door075,C_cap_person085_door075 --out_csv person_door_ablation.csv
-    python run_experiments.py --only C_cap_ref,C_cap_rescue_pos2 --out_csv rescue_pos_loss_ablation.csv
     python run_experiments.py --only B_sup_mlgcn_asl,D_ssl_mlgcn,H_weak_sup_asl,E_ssl_gap_asl,F_ssl_gmp_asl --out_csv grouped_results_summary.csv
     python run_experiments.py --only D_ssl_mlgcn,D_ssl_expend --out_csv expend_results.csv
     python run_experiments.py --only D_ssl_mlgcn,D_ssl_fixed,H_weak_sup_asl --out_csv grouped_cap_results.csv
-    python run_experiments.py --only PR_bce_w0,PR_bce_w1,PR_asl_w0,PR_asl_w1 --out_csv pr_grouped_ablation.csv
-    python run_experiments.py --only C_pseudo_reference_s42,C_pseudo_agreement_s42,C_pseudo_tail_neg_s42,C_pseudo_tail_pos_s42 --out_csv pseudo_ablation_s42.csv
+    python run_experiments.py --only C_cap_baseline,C_cap_person085,C_cap_door075,C_cap_rescue_pos2,C_cap_person085_door075,C_cap_person085_rescue_pos2,C_cap_door075_rescue_pos2,C_cap_person085_door075_rescue_pos2 --out_csv person_door_rescue_ablation.csv
+    python run_experiments.py --only C_cap_container0,C_cap_person085,C_cap_rescue_pos2,C_cap_container0_person085_rescue_pos2 --out_csv tail_ablation.csv
 """
 
 import argparse
@@ -61,17 +59,33 @@ def build_matrix():
     })
 
     M["C_ssl_mlgcn"] = ("SSL FreeMatch+ML-GCN, BCE loss           ", {
-        "loss": "bce",
         "save_name": "C_baseline_grouped_bce",
     })
+    M["C_ssl_tailed"] = ("SSL FreeMatch+ML-GCN, BCE loss           ", {
+        "oversample": True,
+        "save_name": "C_baseline_grouped_bce_oversample",
+    })
 
-    # Explicitly replace both mappings so each comparison isolates its intended change.
-    for name, description, pos_thresholds, pos_fractions in (
-        ("C_cap_ref", "CAP + BCE: global positive settings", {}, {}),
-        ("C_cap_person085", "CAP + BCE: person positive floor 0.85", {"person": 0.85}, {}),
-        ("C_cap_door075", "CAP + BCE: door positive fraction 0.75", {}, {"door": 0.75}),
-        ("C_cap_person085_door075", "CAP + BCE: person floor 0.85 and door fraction 0.75",
-         {"person": 0.85}, {"door": 0.75}),
+    # Explicitly replace all three mappings so each comparison isolates its intended change.
+    for name, description, pos_thresholds, pos_fractions, sup_pos_loss_multiplier in (
+            ("C_cap_baseline", "baseline", {}, {}, {}),
+            ("C_cap_container0", "container positive fraction 0.25", {}, {"container": 0}, {}),
+            ("C_cap_person085", "person positive floor 0.85", {"person": 0.85}, {}, {}),
+            ("C_cap_door075", "door positive fraction 0.75", {}, {"door": 0.75}, {}),
+            ("C_cap_rescue_pos2", "double rescue equipment positive loss", {}, {}, {"rescue equipment": 2.0}),
+            ("C_cap_person085_door075", "person floor 0.85 and door fraction 0.75", {"person": 0.85}, {"door": 0.75},
+             {}),
+            ("C_cap_person085_rescue_pos2", "person floor 0.85 and double rescue equipment positive loss",
+             {"person": 0.85}, {}, {"rescue equipment": 2.0}),
+            ("C_cap_door075_rescue_pos2", "door positive fraction 0.75 and double rescue equipment positive loss", {},
+             {"door": 0.75}, {"rescue equipment": 2.0}),
+            ("C_cap_person085_door075_rescue_pos2",
+             "person floor 0.85 and door fraction 0.75 and double rescue equipment positive loss", {"person": 0.85},
+             {"door": 0.75}, {"rescue equipment": 2.0}),
+            ("C_cap_container0_person085_rescue_pos2",
+             "container positive fraction 0.25 and person floor 0.85 and double rescue equipment positive loss",
+             {"person": 0.85},
+             {"container": 0}, {"rescue equipment": 2.0}),
     ):
         M[name] = (description, {
             "loss": "bce",
@@ -80,18 +94,13 @@ def build_matrix():
             "pseudo_pos_fraction": 0.5,
             "pseudo_pos_threshold_by_class": pos_thresholds,
             "pseudo_pos_fraction_by_class": pos_fractions,
-            "sup_pos_loss_multiplier_by_class": {},
+            "sup_pos_loss_multiplier_by_class": sup_pos_loss_multiplier,
             "save_name": name,
         })
 
-    M["C_cap_rescue_pos2"] = ("CAP + BCE: double the supervised rescue equipment positive loss", {
-        **M["C_cap_ref"][1],
-        "sup_pos_loss_multiplier_by_class": {"rescue equipment": 2.0},
-        "save_name": "C_cap_rescue_pos2",
-    })
-
     M["D_ssl_mlgcn"] = ("SSL FreeMatch+ML-GCN, ASL loss (full)    ", {
-        "loss": "asl", "save_name": "D_baseline_grouped",
+        "loss": "asl",
+        "save_name": "D_baseline_grouped",
     })
 
     M["I_tail_sampler"] = ("Tail baseline: rare-class sampler             ", {
@@ -100,11 +109,11 @@ def build_matrix():
     })
 
     M["H_weak_sup_asl"] = ("Weak-sup ML-GCN+ASL, only 20% labels     ", {
-        "loss": "asl", "labeled_ratio": 0.2, "lambda_u": 0.0, "lambda_e": 0.0,
+        "labeled_ratio": 0.2, "lambda_u": 0.0, "lambda_e": 0.0,
         "use_ema_teacher": False, "save_name": "H_weak_sup_mlgcn_grouped",
     })
     M["H_weak_sup_bce"] = ("Weak-sup ML-GCN+ASL, only 20% labels     ", {
-        "labeled_ratio": 0.2, "lambda_u": 0.0, "lambda_e": 0.0,
+        "loss": "bce", "labeled_ratio": 0.2, "lambda_u": 0.0, "lambda_e": 0.0,
         "use_ema_teacher": False, "save_name": "H_weak_sup_grouped_bce",
     })
 
