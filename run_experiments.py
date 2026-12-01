@@ -18,8 +18,10 @@ Usage
     python run_experiments.py --only B_sup_mlgcn_asl,D_ssl_mlgcn,H_weak_sup_asl,E_ssl_gap_asl,F_ssl_gmp_asl --out_csv grouped_results_summary.csv
     python run_experiments.py --only D_ssl_mlgcn,D_ssl_expend --out_csv expend_results.csv
     python run_experiments.py --only D_ssl_mlgcn,D_ssl_fixed,H_weak_sup_asl --out_csv grouped_cap_results.csv
-    python run_experiments.py --only C_cap_baseline,C_cap_person085,C_cap_door075,C_cap_rescue_pos2,C_cap_person085_door075,C_cap_person085_rescue_pos2,C_cap_door075_rescue_pos2,C_cap_person085_door075_rescue_pos2 --out_csv person_door_rescue_ablation.csv
-    python run_experiments.py --only C_cap_container0,C_cap_person085,C_cap_rescue_pos2,C_cap_container0_person085_rescue_pos2 --out_csv tail_ablation.csv
+    python run_experiments.py --only C_cap_baseline,C_cap_container0,C_cap_person085,C_cap_rescue_pos2,C_cap_container0_person085_rescue_pos2 --out_csv c_p_r_d_ablation.csv
+    python run_experiments.py --only C_cap_container_neg025,C_cap_container_pos025_neg025
+    python run_experiments.py --only C_cap_person085,C_cap_person_neg025,C_cap_person085_neg025
+    python run_experiments.py --only C_cap_person085_rescue_pos2
 """
 
 import argparse
@@ -66,37 +68,67 @@ def build_matrix():
         "save_name": "C_baseline_grouped_bce_oversample",
     })
 
-    # Explicitly replace all three mappings so each comparison isolates its intended change.
-    for name, description, pos_thresholds, pos_fractions, sup_pos_loss_multiplier in (
-            ("C_cap_baseline", "baseline", {}, {}, {}),
-            ("C_cap_container0", "container positive fraction 0.25", {}, {"container": 0}, {}),
-            ("C_cap_person085", "person positive floor 0.85", {"person": 0.85}, {}, {}),
-            ("C_cap_door075", "door positive fraction 0.75", {}, {"door": 0.75}, {}),
-            ("C_cap_rescue_pos2", "double rescue equipment positive loss", {}, {}, {"rescue equipment": 2.0}),
-            ("C_cap_person085_door075", "person floor 0.85 and door fraction 0.75", {"person": 0.85}, {"door": 0.75},
-             {}),
-            ("C_cap_person085_rescue_pos2", "person floor 0.85 and double rescue equipment positive loss",
-             {"person": 0.85}, {}, {"rescue equipment": 2.0}),
-            ("C_cap_door075_rescue_pos2", "door positive fraction 0.75 and double rescue equipment positive loss", {},
-             {"door": 0.75}, {"rescue equipment": 2.0}),
-            ("C_cap_person085_door075_rescue_pos2",
-             "person floor 0.85 and door fraction 0.75 and double rescue equipment positive loss", {"person": 0.85},
-             {"door": 0.75}, {"rescue equipment": 2.0}),
-            ("C_cap_container0_person085_rescue_pos2",
-             "container positive fraction 0.25 and person floor 0.85 and double rescue equipment positive loss",
-             {"person": 0.85},
-             {"container": 0}, {"rescue equipment": 2.0}),
-    ):
-        M[name] = (description, {
-            "loss": "bce",
+    # New output names preserve the historical C_cap_* results. These are candidate
+    # controls, not a validated optimum. Door keeps the reference settings: its
+    # high-confidence positives were clean but scarce, and fraction=0.75 hurt test AP.
+    # First isolate changes; only then evaluate per-class pairs and joint controls.
+    def add_reliability(name, description, **overrides):
+        settings = {
+            "loss": "bce", "labeled_ratio": 0.2,
+            "lambda_u": 1.0, "lambda_e": 0.02,
+            "use_ema_teacher": True, "eval_with_ema": True,
+            "use_class_balancing": True, "oversample": False,
             "pseudo_threshold_mode": "cap",
-            "pseudo_pos_threshold": 0.95,
-            "pseudo_pos_fraction": 0.5,
-            "pseudo_pos_threshold_by_class": pos_thresholds,
-            "pseudo_pos_fraction_by_class": pos_fractions,
-            "sup_pos_loss_multiplier_by_class": sup_pos_loss_multiplier,
-            "save_name": name,
-        })
+            "pseudo_pos_threshold": 0.95, "pseudo_neg_threshold": 0.05,
+            "pseudo_pos_fraction": 0.5, "pseudo_neg_fraction": 0.5,
+            "pseudo_pos_threshold_by_class": {}, "pseudo_neg_threshold_by_class": {},
+            "pseudo_pos_fraction_by_class": {}, "pseudo_neg_fraction_by_class": {},
+            "sup_pos_loss_multiplier_by_class": {},
+        }
+        settings.update(overrides)
+        settings["save_name"] = name
+        M[name] = (description, settings)
+
+    add_reliability("C_cap_baseline", "CAP + BCE reference; all per-class overrides cleared")
+    # Container: high-confidence errors warrant testing positive abstention;
+    # keep negative protection separate so its contribution is measurable.
+    add_reliability("C_cap_container_pos025", "container: 25disable positive pseudo-labels",
+                    pseudo_pos_fraction_by_class={"container": 0.25})
+    add_reliability("C_cap_container_neg025", "container: negative fraction 0.25 only",
+                    pseudo_neg_fraction_by_class={"container": 0.25})
+    add_reliability("C_cap_container_pos025_neg025", "container: positive off + negative fraction 0.25",
+                    pseudo_pos_fraction_by_class={"container": 0.25},
+                    pseudo_neg_fraction_by_class={"container": 0.25})
+
+    # Person: lowering the positive floor is promising, but is evaluated
+    # independently from reducing false-negative exposure.
+    add_reliability("C_cap_person085", "person: positive floor 0.85 only",
+                    pseudo_pos_threshold_by_class={"person": 0.85})
+    add_reliability("C_cap_person_neg025", "person: negative fraction 0.25 only",
+                    pseudo_neg_fraction_by_class={"person": 0.25})
+    add_reliability("C_cap_person085_neg025", "person: positive floor 0.85 + negative fraction 0.25",
+                    pseudo_pos_threshold_by_class={"person": 0.85},
+                    pseudo_neg_fraction_by_class={"person": 0.25})
+
+    # Rescue: compensate scarce ground-truth positives without lowering its
+    # positive confidence floor; independently test a smaller negative budget.
+    add_reliability("C_cap_rescue_pos2", "rescue equipment: true-positive supervised loss x2 only",
+                    sup_pos_loss_multiplier_by_class={"rescue equipment": 2.0})
+    add_reliability("C_cap_rescue_neg025", "rescue equipment: negative fraction 0.25 only",
+                    pseudo_neg_fraction_by_class={"rescue equipment": 0.25})
+    add_reliability("C_cap_rescue_pos2_neg025", "rescue equipment: true-positive loss x2 + negative fraction 0.25",
+                    sup_pos_loss_multiplier_by_class={"rescue equipment": 2.0},
+                    pseudo_neg_fraction_by_class={"rescue equipment": 0.25})
+
+    add_reliability("C_cap_person085_rescue_pos2",
+                    "person: positive floor 0.85 + rescue equipment: true-positive loss x2",
+                    pseudo_pos_threshold_by_class={"person": 0.85},
+                    sup_pos_loss_multiplier_by_class={"rescue equipment": 2.0}, )
+    add_reliability("C_cap_tail_joint", "exploratory joint controls; door unchanged",
+                    pseudo_pos_fraction_by_class={"container": 0.25},
+                    pseudo_pos_threshold_by_class={"person": 0.85},
+                    sup_pos_loss_multiplier_by_class={"rescue equipment": 2.0},
+                    pseudo_neg_fraction_by_class={"rescue equipment": 0.25})
 
     M["D_ssl_mlgcn"] = ("SSL FreeMatch+ML-GCN, ASL loss (full)    ", {
         "loss": "asl",
