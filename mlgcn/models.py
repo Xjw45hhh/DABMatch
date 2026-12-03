@@ -17,8 +17,8 @@ Key design notes
   * Backbone is configurable (resnet18/34/50/101). The GCN output dim is tied to the backbone
     feature dim (2048 for resnet50/101, 512 for resnet18/34) so that the diagram dimension matches.
   * Adjacency matrix is pre-computed from ``adj_file`` (a pickle ``{"P": [C, C]}`` conditional-probability
-    matrix), binarised with threshold ``t``, re-weighted by the ML-GCN paper rule and sym-normed,
-    then registered as a non-trainable buffer.
+    matrix), binarised with threshold ``t``, column-reweighted with the official ML-GCN rule,
+    given unit self-loops and transpose-normalised, then registered as a non-trainable buffer.
   * ``inp`` (optional GloVe word embeddings [C, in_channel]) is used as the *learnable* initial label
     embedding fed into the GCN.
   * GMP (global max pooling) is used by default, matching the original ML-GCN paper.
@@ -87,16 +87,22 @@ def label_cooccurrence_from_annotations(anno_path, num_classes, smoothing=0.0, s
 
 
 # ---------------------------------------------------------------------------
-# Adjacency matrix construction (copied / lightly tuned from models_mlgcn.py)
+# Adjacency matrix construction (adapted from the official ML-GCN util.py)
 # ---------------------------------------------------------------------------
 def gen_A(num_classes, t, adj_source):
-    """Binarise a conditional-probability matrix P at threshold ``t`` and re-weight per ML-GCN.
+    """Threshold label probabilities and apply the official ML-GCN column re-weighting.
 
     ``adj_source`` may be any of:
       * a path to a pickle ``{"P": [C, C]}``  (the original custom_adj.pkl style)
       * a mapping / dict carrying the key "P"
       * a numpy [C, C] conditional-probability matrix directly (e.g. from
         :func:`label_cooccurrence_from_annotations`).
+
+    P[i, j] = P(label j | label i). Its diagonal is excluded before counting
+    edges, since this project includes self-occurrence in P. Each non-empty
+    column shares a total neighbour weight of approximately 0.25 (the official
+    1e-6 denominator stabiliser is retained), then unit self-loops are added.
+    This A is paired with the transpose normalisation in :func:`gen_adj`.
     """
     if isinstance(adj_source, (str, os.PathLike)):
         with open(adj_source, "rb") as f:
@@ -107,18 +113,17 @@ def gen_A(num_classes, t, adj_source):
     else:
         P = adj_source
     P = np.asarray(P, dtype=np.float32)  # conditional probability matrix, values in [0, 1]
+    if P.shape != (num_classes, num_classes):
+        raise ValueError(f"expected label probabilities of shape {(num_classes, num_classes)}, got {P.shape}")
+    if not np.isfinite(P).all():
+        raise ValueError("label probabilities must be finite")
     A = (P >= t).astype(np.float32)
-    nums = np.sum(A, axis=1, dtype=np.float32).reshape(-1, 1)
-    _adj = A
-    _nums = nums
+    np.fill_diagonal(A, 0.0)
 
-    # ML-GCN paper re-weighting: neighbour weight = p / degree, self loop = 1 - p
-    p = 0.2
-    for i in range(num_classes):
-        if _nums[i] > 0:
-            _adj[i] = _adj[i] * (p / _nums[i])
-        _adj[i, i] = 1.0 - p
-    return _adj
+    # Official util.py: column neighbour budget 0.25, followed by A + I.
+    A = A * 0.25 / (A.sum(axis=0, keepdims=True) + 1e-6)
+    A += np.eye(num_classes, dtype=np.float32)
+    return A
 
 
 # 对P进行gen_A阈值化，邻居权重处理得到A
@@ -126,7 +131,7 @@ def build_adjacency_from_annotations(anno_path, num_classes, t=0.4, **kw):
     """One-shot: rebuild the binarised/re-weighted ML-GCN adjacency from train annotations.
 
     Equivalent to :func:`gen_A` applied to :func:`label_cooccurrence_from_annotations`, i.e. it
-    returns the *re-weighted* adjacency matrix (before the symmetric normalisation in
+    returns the *re-weighted* adjacency matrix (before the transpose normalisation in
     ``GCNResnet``). Prefer passing ``label_cooccurrence_from_annotations(...)`` to ``build_model``
     so the model performs the normalisation itself.
     """
@@ -134,14 +139,18 @@ def build_adjacency_from_annotations(anno_path, num_classes, t=0.4, **kw):
     return gen_A(num_classes, t, P)
 
 
-# 对A标准图卷积归一化得到 _adj
+# 按官方 ML-GCN 对 A 转置并归一化，得到传播矩阵
 def gen_adj(A):
-    """Standard symmetric GCN normalisation: D^{-1/2} A D^{-1/2}."""
+    """Official ML-GCN normalisation: D^{-1/2} A.T D^{-1/2}.
+
+    D uses row sums of A before transposition, matching official util.py.
+    Thus A[i, j] propagates features from label i to label j in ``adj @ H``.
+    """
     D = torch.sum(A, dim=1)
     D = torch.pow(D, -0.5)
     D[torch.isinf(D)] = 0.0
     D = torch.diag(D)
-    adj = torch.matmul(torch.matmul(D, A), D)
+    adj = torch.matmul(torch.matmul(A, D).t(), D)
     return adj
 
 
