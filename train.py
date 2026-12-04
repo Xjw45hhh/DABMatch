@@ -110,6 +110,14 @@ def add_argument(parser):
         "--sup_pos_loss_multiplier_by_class", type=str, default=None,
         help='JSON object multiplying supervised positive loss by class name or ID, e.g. {"rescue equipment":2.0}',
     )
+    parser.add_argument(
+        "--sup_hard_neg_loss_multiplier_by_class", type=str, default=None,
+        help='JSON object multiplying selected supervised hard-negative loss by class name or ID, e.g. {"rescue equipment":1.5}',
+    )
+    parser.add_argument("--sup_hard_neg_topk", type=int, default=2,
+                        help="maximum true hard negatives selected per configured class in each labeled batch")
+    parser.add_argument("--sup_hard_neg_min_prob", type=float, default=0.5,
+                        help="minimum student probability for a true negative to enter supervised hard-negative selection")
     parser.add_argument("--oversample", type=str2bool, default=False,
                         help="class-balanced over-sampling (effective-number) of labeled data")
     parser.add_argument("--cb_beta", type=float, default=0.999,
@@ -715,6 +723,10 @@ def train(args):
             getattr(args, "sup_pos_loss_multiplier_by_class", None), class_names,
             "sup_pos_loss_multiplier_by_class",
         )
+        sup_hard_neg_loss_multiplier_by_class = _resolve_class_overrides(
+            getattr(args, "sup_hard_neg_loss_multiplier_by_class", None), class_names,
+            "sup_hard_neg_loss_multiplier_by_class",
+        )
         _save_reproducibility_metadata(
             args, save_path, (lb_loader, ulb_loader, val_loader, test_loader))
         global _lb_len
@@ -760,6 +772,9 @@ def train(args):
             clip_thresh=args.clip_thresh, lambda_u=args.lambda_u, lambda_e=args.lambda_e,
             use_class_balancing=args.use_class_balancing, asl_warmup_ratio=args.asl_warmup_ratio,
             sup_pos_loss_multiplier_by_class=sup_pos_loss_multiplier_by_class,
+            sup_hard_neg_loss_multiplier_by_class=sup_hard_neg_loss_multiplier_by_class,
+            sup_hard_neg_topk=getattr(args, "sup_hard_neg_topk", 2),
+            sup_hard_neg_min_prob=getattr(args, "sup_hard_neg_min_prob", 0.5),
             label_counts=label_counts, cb_beta=args.cb_beta,
             labeled_size=len(lb_loader.dataset),
             pseudo_threshold_mode=args.pseudo_threshold_mode,
@@ -790,6 +805,20 @@ def train(args):
                 for class_id, value in sorted(sup_pos_loss_multiplier_by_class.items())
             )
             print(f"[train] supervised positive loss multipliers: {class_values}")
+        sup_hard_neg_enabled = any(
+            value > 1.0 for value in sup_hard_neg_loss_multiplier_by_class.values()
+        )
+        if sup_hard_neg_enabled:
+            class_values = ", ".join(
+                f"{class_names[class_id]}[{class_id}]={value}"
+                for class_id, value in sorted(sup_hard_neg_loss_multiplier_by_class.items())
+                if value > 1.0
+            )
+            print(
+                f"[train] supervised hard-negative loss multipliers: {class_values} "
+                f"topk={args.sup_hard_neg_topk} min_prob={args.sup_hard_neg_min_prob} "
+                "(true negatives only; original denominator)"
+            )
         print(
             f"[pseudo] mode={args.pseudo_threshold_mode} "
             f"pos_fraction={args.pseudo_pos_fraction} neg_fraction={args.pseudo_neg_fraction} "
@@ -874,6 +903,10 @@ def train(args):
                 it += 1
                 global_step += 1
                 if global_step % args.num_log_iter == 0:
+                    hard_neg_log = (
+                        f" hard_neg_selected {log_dict['sup_hard_neg_count']:.0f}"
+                        if sup_hard_neg_enabled else ""
+                    )
                     print(f"[train] epoch {epoch} it {it} "
                           f"| sup {log_dict['sup_loss']:.4f} unsup {log_dict['unsup_loss']:.4f} "
                           f"ent {log_dict['ent_loss']:.4f} util {log_dict['util_ratio']:.3f} "
@@ -882,7 +915,7 @@ def train(args):
                           f"util_ignore {log_dict.get('util_ignore_ratio', 0.0):.3f} "
                           f"tau_pos {log_dict.get('pseudo_pos_threshold_mean', 0.0):.3f} "
                           f"tau_neg {log_dict.get('pseudo_neg_threshold_mean', 0.0):.3f} "
-                          f"lr {opt.param_groups[0]['lr']:.5f}")
+                          f"lr {opt.param_groups[0]['lr']:.5f}{hard_neg_log}")
 
                 # eval + early stopping
                 if it % args.num_eval_iter == 0:

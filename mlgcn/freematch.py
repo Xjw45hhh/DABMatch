@@ -104,7 +104,9 @@ class FreeMatchMultiLabel:
                  pseudo_neg_fraction=0.5, pseudo_queue_size=2048, labeled_size=None,
                  pseudo_pos_threshold_by_class=None, pseudo_pos_fraction_by_class=None,
                  sup_pos_loss_multiplier_by_class=None,
-                 pseudo_neg_threshold_by_class=None, pseudo_neg_fraction_by_class=None):
+                 pseudo_neg_threshold_by_class=None, pseudo_neg_fraction_by_class=None,
+                 sup_hard_neg_loss_multiplier_by_class=None,
+                 sup_hard_neg_topk=2, sup_hard_neg_min_prob=0.5):
         self.model = model
         self.ema_model = copy.deepcopy(model)
         self.num_classes = num_classes
@@ -163,6 +165,19 @@ class FreeMatchMultiLabel:
         self._sup_pos_loss_multipliers = self._build_sup_pos_loss_multipliers(
             sup_pos_loss_multiplier_by_class
         )
+        if (isinstance(sup_hard_neg_topk, bool)
+                or not isinstance(sup_hard_neg_topk, Integral) or sup_hard_neg_topk < 1):
+            raise ValueError("sup_hard_neg_topk must be a positive integer")
+        if (isinstance(sup_hard_neg_min_prob, bool)
+                or not isinstance(sup_hard_neg_min_prob, Real)
+                or not 0.0 <= sup_hard_neg_min_prob <= 1.0):
+            raise ValueError("sup_hard_neg_min_prob must be finite and in [0, 1]")
+        self.sup_hard_neg_topk = int(sup_hard_neg_topk)
+        self.sup_hard_neg_min_prob = float(sup_hard_neg_min_prob)
+        self._sup_hard_neg_loss_multipliers = self._build_sup_hard_neg_loss_multipliers(
+            sup_hard_neg_loss_multiplier_by_class
+        )
+        self._last_sup_hard_neg_count = 0
         self.use_amp = use_amp
         self.log = logger
 
@@ -322,8 +337,54 @@ class FreeMatchMultiLabel:
             return None
         return torch.tensor(multipliers, dtype=torch.float32, device=self.device)
 
+    def _build_sup_hard_neg_loss_multipliers(self, overrides):
+        """Validate extra multipliers for mined ground-truth negatives only."""
+        if overrides is None:
+            return {}
+        option = "sup_hard_neg_loss_multiplier_by_class"
+        if not isinstance(overrides, Mapping):
+            raise ValueError(f"{option} must map class IDs to multipliers")
+        multipliers = {}
+        for class_id, value in overrides.items():
+            if (isinstance(class_id, bool) or not isinstance(class_id, Integral)
+                    or not 0 <= class_id < self.num_classes):
+                raise ValueError(f"{option} has invalid class ID: {class_id!r}")
+            if (isinstance(value, bool) or not isinstance(value, Real)
+                    or not 1.0 <= value <= torch.finfo(torch.float32).max):
+                raise ValueError(f"{option}[{class_id}] must be finite and >= 1 in float32")
+            if value > 1.0:
+                multipliers[int(class_id)] = float(value)
+        return multipliers
+
+    @torch.no_grad()
+    def _supervised_hard_negative_multipliers(self, logits, targets):
+        """Mine at most K entries per configured class in this labeled batch.
+
+        Scores are detached student logits. Only exact ground-truth zeros
+        reaching the probability cutoff are eligible. Ranking logits preserves
+        their order when sigmoid saturates; stable ties retain batch row order.
+        """
+        multipliers = torch.ones_like(logits, dtype=torch.float32)
+        scores = logits.detach()
+        if scores.dtype in (torch.float16, torch.bfloat16):
+            scores = scores.float()
+        probabilities = torch.sigmoid(scores)
+        selected_count = 0
+        for class_id, multiplier in self._sup_hard_neg_loss_multipliers.items():
+            eligible = (targets[:, class_id] == 0) & (
+                probabilities[:, class_id] >= self.sup_hard_neg_min_prob
+            )
+            rows = eligible.nonzero(as_tuple=True)[0]
+            order = torch.argsort(scores[rows, class_id], descending=True, stable=True)
+            selected = rows[order[:self.sup_hard_neg_topk]]
+            multipliers[selected, class_id] = multiplier
+            selected_count += selected.numel()
+        self._last_sup_hard_neg_count = selected_count
+        return multipliers
+
     def _sup_loss(self, logits_x_lb, y_lb):
         """Supervised ASL/BCE with optional effective-number class weights."""
+        self._last_sup_hard_neg_count = 0
         per_elem = self._loss_matrix(logits_x_lb, y_lb)
         weight = self._target_weight(y_lb)
         weighted_loss = per_elem * weight
@@ -331,6 +392,11 @@ class FreeMatchMultiLabel:
             # Scale only the supervised numerator for selected ground-truth positives.
             multiplier = torch.where(y_lb > 0.5, self._sup_pos_loss_multipliers, 1.0)
             weighted_loss = weighted_loss * multiplier
+        if self._sup_hard_neg_loss_multipliers:
+            weighted_loss = weighted_loss * self._supervised_hard_negative_multipliers(
+                logits_x_lb, y_lb,
+            )
+        # Mining changes the numerator only, retaining the reference denominator.
         return weighted_loss.sum() / weight.sum().clamp(min=1.0)
 
     def _pseudo_label_loss(self, logits_s, pseudo_targets, probs_w, pos_mask, neg_mask):
@@ -369,6 +435,7 @@ class FreeMatchMultiLabel:
             logits_x_lb = self.model(x_lb)
             sup_loss = self._sup_loss(logits_x_lb, y_lb)
         return {"sup_loss": sup_loss.item(), "unsup_loss": 0.0,
+                "sup_hard_neg_count": self._last_sup_hard_neg_count,
                 "ent_loss": 0.0, "total_loss": sup_loss.item(), "util_ratio": 0.0,
                 "util_pos_ratio": 0.0, "util_neg_ratio": 0.0, "util_ignore_ratio": 1.0,
                 "pseudo_pos_threshold_mean": self._per_class_thresholds()[0].mean().item(),
@@ -435,6 +502,7 @@ class FreeMatchMultiLabel:
 
         return {
             "sup_loss": sup_loss.item(),
+            "sup_hard_neg_count": self._last_sup_hard_neg_count,
             "unsup_loss": unsup_loss.item(),
             "ent_loss": ent_loss.item(),
             "total_loss": total_loss.item(),

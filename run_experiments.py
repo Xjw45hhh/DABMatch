@@ -16,12 +16,8 @@ Usage
     # only run a subset
     python run_experiments.py --only A_sup_mlgcn_bce,C_ssl_mlgcn,H_weak_sup_bce --out_csv bce_results_summary.csv
     python run_experiments.py --only B_sup_mlgcn_asl,D_ssl_mlgcn,H_weak_sup_asl,E_ssl_gap_asl,F_ssl_gmp_asl --out_csv grouped_results_summary.csv
-    python run_experiments.py --only D_ssl_mlgcn,D_ssl_expend --out_csv expend_results.csv
-    python run_experiments.py --only D_ssl_mlgcn,D_ssl_fixed,H_weak_sup_asl --out_csv grouped_cap_results.csv
-    python run_experiments.py --only C_cap_baseline,C_cap_container0,C_cap_person085,C_cap_rescue_pos2,C_cap_container0_person085_rescue_pos2 --out_csv c_p_r_d_ablation.csv
-    python run_experiments.py --only C_cap_container_neg025,C_cap_container_pos025_neg025
-    python run_experiments.py --only C_cap_person085,C_cap_person_neg025,C_cap_person085_neg025
-    python run_experiments.py --only C_cap_person085_rescue_pos2
+    python run_experiments.py --only C_cap_container_pos025,C_cap_person085 --out_csv c_p_r_d_ablation.csv
+    python run_experiments.py --only C_cap_baseline,C_cap_tail_control_joint
 """
 
 import argparse
@@ -63,6 +59,7 @@ def build_matrix():
     M["C_ssl_mlgcn"] = ("SSL FreeMatch+ML-GCN, BCE loss           ", {
         "save_name": "C_baseline_grouped_bce",
     })
+
     M["C_ssl_tailed"] = ("SSL FreeMatch+ML-GCN, BCE loss           ", {
         "oversample": True,
         "save_name": "C_baseline_grouped_bce_oversample",
@@ -84,55 +81,44 @@ def build_matrix():
             "pseudo_pos_threshold_by_class": {}, "pseudo_neg_threshold_by_class": {},
             "pseudo_pos_fraction_by_class": {}, "pseudo_neg_fraction_by_class": {},
             "sup_pos_loss_multiplier_by_class": {},
+            "sup_hard_neg_loss_multiplier_by_class": {},
+            "sup_hard_neg_topk": 2, "sup_hard_neg_min_prob": 0.5,
         }
         settings.update(overrides)
         settings["save_name"] = name
         M[name] = (description, settings)
 
-    add_reliability("C_cap_baseline", "CAP + BCE reference; all per-class overrides cleared")
-    # Container: high-confidence errors warrant testing positive abstention;
-    # keep negative protection separate so its contribution is measurable.
-    add_reliability("C_cap_container_pos025", "container: 25disable positive pseudo-labels",
-                    pseudo_pos_fraction_by_class={"container": 0.25})
-    add_reliability("C_cap_container_neg025", "container: negative fraction 0.25 only",
-                    pseudo_neg_fraction_by_class={"container": 0.25})
-    add_reliability("C_cap_container_pos025_neg025", "container: positive off + negative fraction 0.25",
-                    pseudo_pos_fraction_by_class={"container": 0.25},
-                    pseudo_neg_fraction_by_class={"container": 0.25})
+    add_reliability("C_cap_baseline_v1", "CAP + BCE reference; all per-class overrides cleared")
+
+    # Container:
+    add_reliability(
+        "C_cap_container_hardneg15", "container: supervised hard-negative loss x 1.5",
+        sup_hard_neg_loss_multiplier_by_class=({"container": 1.5}), )
+
+    # Door: increase positive selection budget
+    add_reliability(
+        "C_cap_door_hardneg15", "door: supervised hard-negative loss x 1.5",
+        sup_hard_neg_loss_multiplier_by_class=({"door": 1.5}), )
 
     # Person: lowering the positive floor is promising, but is evaluated
     # independently from reducing false-negative exposure.
-    add_reliability("C_cap_person085", "person: positive floor 0.85 only",
-                    pseudo_pos_threshold_by_class={"person": 0.85})
-    add_reliability("C_cap_person_neg025", "person: negative fraction 0.25 only",
-                    pseudo_neg_fraction_by_class={"person": 0.25})
-    add_reliability("C_cap_person085_neg025", "person: positive floor 0.85 + negative fraction 0.25",
-                    pseudo_pos_threshold_by_class={"person": 0.85},
-                    pseudo_neg_fraction_by_class={"person": 0.25})
+    add_reliability("C_cap_person_pos2", "person: 真实正监督倍数提高到2.0",
+                    sup_pos_loss_multiplier_by_class={"person": 2.0})
 
     # Rescue: compensate scarce ground-truth positives without lowering its
     # positive confidence floor; independently test a smaller negative budget.
-    add_reliability("C_cap_rescue_pos2", "rescue equipment: true-positive supervised loss x2 only",
+    add_reliability("C_cap_rescue_pos2", "rescue: 真实正监督倍数提高到2.0",
                     sup_pos_loss_multiplier_by_class={"rescue equipment": 2.0})
-    add_reliability("C_cap_rescue_neg025", "rescue equipment: negative fraction 0.25 only",
-                    pseudo_neg_fraction_by_class={"rescue equipment": 0.25})
-    add_reliability("C_cap_rescue_pos2_neg025", "rescue equipment: true-positive loss x2 + negative fraction 0.25",
-                    sup_pos_loss_multiplier_by_class={"rescue equipment": 2.0},
-                    pseudo_neg_fraction_by_class={"rescue equipment": 0.25})
 
-    add_reliability("C_cap_person085_rescue_pos2",
-                    "person: positive floor 0.85 + rescue equipment: true-positive loss x2",
-                    pseudo_pos_threshold_by_class={"person": 0.85},
-                    sup_pos_loss_multiplier_by_class={"rescue equipment": 2.0}, )
-    add_reliability("C_cap_tail_joint", "exploratory joint controls; door unchanged",
-                    pseudo_pos_fraction_by_class={"container": 0.25},
-                    pseudo_pos_threshold_by_class={"person": 0.85},
-                    sup_pos_loss_multiplier_by_class={"rescue equipment": 2.0},
-                    pseudo_neg_fraction_by_class={"rescue equipment": 0.25})
+    add_reliability(
+        "C_cap_tail_control_joint_v1", "four tail control",
+        sup_hard_neg_loss_multiplier_by_class={"container": 1.5, "door": 1.5},
+        sup_pos_loss_multiplier_by_class={"person": 2.0, "rescue equipment": 2.0},
+    )
 
     M["D_ssl_mlgcn"] = ("SSL FreeMatch+ML-GCN, ASL loss (full)    ", {
         "loss": "asl",
-        "save_name": "D_baseline_grouped",
+        "save_name": "D_baseline_grouped_asl",
     })
 
     M["I_tail_sampler"] = ("Tail baseline: rare-class sampler             ", {

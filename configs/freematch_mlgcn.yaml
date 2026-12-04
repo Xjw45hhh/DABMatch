@@ -12,7 +12,7 @@ split_mode: "by_prefix"
 backbone: "resnet101"
 variant: "gcn"
 pretrained: True
-gcn_t: 0.4
+gcn_t: 0.3
 
 loss: "bce"
 asl_gamma_neg: 4.0
@@ -89,6 +89,9 @@ metric: "eval/mAP"
 #P0_1 有效样本数权重
 use_class_balancing: True
 sup_pos_loss_multiplier_by_class: {}  # 仅额外乘到真实正标签的监督损失，例如 {"rescue equipment": 2.0}
+sup_hard_neg_loss_multiplier_by_class: {}  # 仅加强所选真实困难负标签的监督损失，例如 {"rescue equipment": 1.5}；{} 关闭
+sup_hard_neg_topk: 2  # 每个已配置类别、每个有标签 batch 最多选择的真实负例数
+sup_hard_neg_min_prob: 0.5  # 仅标签为 0 且学生预测概率不低于此值的项参与选择；沿用原监督损失分母
 # P0-2 稀有类过采样
 oversample: False
 

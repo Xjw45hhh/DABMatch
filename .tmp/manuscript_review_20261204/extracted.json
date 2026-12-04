@@ -1,0 +1,1772 @@
+[
+  {
+    "kind": "paragraph",
+    "id": "P001",
+    "style": "1",
+    "text": "Introduction",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P002",
+    "style": "",
+    "text": "当下，井下场景的视觉感知是智能矿山环境理解的重要组成部分。与常规自然图像相比，井下图像受到复杂照明、空间布局和设备外观差异等因素影响，对视觉模型的场景适应能力提出了较高要求。MUSeg数据集提供了来自不同矿井的 RGB、深度图像及语义标注，为井下视觉研究提供了数据基础[1]。在此基础上，图像级分类能够区分场景中包含的人员、设备和设施，为井下图像的语义检索与内容分析提供支持。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P003",
+    "style": "",
+    "text": "然而，井下图像通常同时包含多个语义类别。例如，同一图像中可能共同出现电缆、支护设备、采矿设备和人员。因此，传统的单标签分类所采用的类别互斥假设难以完整表达其语义内容，多标签分类更适合描述此类对象共存关系。已有研究通过标签序列建模、图卷积和Transformer等方式学习类别之间的依赖关系，推动了多标签图像分类的发展[2][3][4]。然而，这些模型的有效训练仍需要具有代表性的标注数据。当可用标注数量有限且类别分布不均衡时，部分低频类别难以获得充分的监督信号，半监督学习由此而生。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P004",
+    "style": "",
+    "text": "半监督学习通过联合利用少量有标签数据和大量无标签数据，为缓解标注依赖提供了途径。以FixMatch和FreeMatch为代表的方法，将伪标签与一致性约束结合，利用模型对无标签图像的预测指导训练[5][6]。但将此类方法应用于井下多标签图像时，需要同时考虑多个类别的存在与缺失，而非仅为每幅图像确定一个类别。CAP 等研究进一步表明，多标签伪标签的生成需要结合类别分布，对正、负标签进行分别处理[7]。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P005",
+    "style": "",
+    "text": "在 MUSeg的少标注设置下，半监督多标签分类主要面临以下问题。首先，多标签输出中存在大量负项，若对所有候选项采用相同的聚合方式，数量占优的负项可能主导优化。其次，类别频次与教师学习状态不同，统一阈值难以同时兼顾伪标签质量和有效正例覆盖。最后，高置信预测仍可能包含错误，少量错误监督可能进一步影响尾类学习。关于不确定性选择、类别分布和伪标签正确性的研究说明，预测置信度、类别先验与实际监督质量之间需要进行更细致的区分[7][8][9]。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P006",
+    "style": "",
+    "text": "针对上述问题，本文研究基于MUSeg的半监督多标签图像分类框架。首先，将已有区域标注转换为图像级类别存在性标签，并通过位置分组构建训练、验证和测试集合。随后，采用 ML-GCN分类器建模类别共现关系，将 FreeMatch 的一致性学习思想适配为多标签双阈值匹配方法 ML-FreeMatch。该方法结合有标签类别先验与近期教师预测分布，为每个类别分别选择正、负伪标签，并忽略不确定区间。训练时使用软目标 BCE，对正负两侧分别归一化，协调两类监督信号的贡献。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P007",
+    "style": "",
+    "text": "同时，本文根据尾类的预测诊断结果，对正伪标签预算、正置信下界和真实正监督强度进行了可靠性控制。对于高置信误选较多的类别，收紧正候选预算；对于正例覆盖不足的类别，适度放宽正置信下界；对于真实正例和教师正候选均稀缺的类别，增强可信正监督。上述类别参数由人工诊断后固定设置，分位数阈值则继续随训练预测动态更新。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P008",
+    "style": "",
+    "text": "在当前约 20% 标注、数据在各矿井来源内分别抽样的实验中，ML-FreeMatch模型相较于仅使用相同标注子集的监督基线，整体 mAP 提高 5.70个百分点，Tail-mAP 提高11.86个百分点。实验同时显示，在对尾类进行了不同可靠性控制后，尾类表现的提升明显大于整体指标下降的幅度，说明尾类控制的有效性。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P009",
+    "style": "",
+    "text": "本文的主要贡献如下：",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P010",
+    "style": "",
+    "text": "1. ",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P011",
+    "style": "",
+    "text": "2. ",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P012",
+    "style": "",
+    "text": "3. ",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P013",
+    "style": "1",
+    "text": "2. Related Work",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P014",
+    "style": "",
+    "text": "井下场景的视觉理解需要处理照明变化、设备外观差异和复杂场景布局。本文使用MUSeg数据集，该数据集面向复杂矿井环境提供了 RGB-D图像及语义标注，并通过多种分割模型开展技术验证，为井下场景感知研究提供了基础[1]。在通用场景理解方面，SegFormer采用层次化 Transformer 编码器和轻量解码结构进行语义分割[10]；CMX 则通过跨模态特征校正与融合，利用 RGB 和补充模态的信息进行场景解析[11]。这些研究展示了多尺度表示和模态互补在像素级场景理解中的作用。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P015",
+    "style": "",
+    "text": "在多标签图像分类任务的分类器选取上，开展了以下研究。CNN-RNN将图像表示与标签序列建模结合，在联合图像—标签空间中学习类别关联[3]。图结构方法进一步将标签作为节点，通过信息传播刻画类别关系。ML-GCN 根据标签共现构建有向图，将类别词向量映射为相互关联的分类权重[2]；SSGRL 则利用语义相关的视觉表示与图传播建模类别间交互[12]。Transformer 为多标签关系建模提供了另一条路线，C-Tran联合处理视觉特征与标签状态，通过标签掩码训练学习依赖关系[4]。Query2Label使用类别嵌入作为查询，通过交叉注意力提取类别相关视觉信息[13]。ML-Decoder 进一步采用注意力查询和分组解码，构建具有可扩展性的分类头[14]。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P016",
+    "style": "",
+    "text": "上述方法从序列、图传播和注意力交互等角度利用标签关系。本文采用已有 ML-GCN 分类器，将研究重点放在少标注井下图像中的伪标签选择与尾类监督控制。在半监督设置下，标签关系的估计依赖有限标注，因此本文仅从有标签子集构图，并将分类器结构的作用作为独立对照因素。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P017",
+    "style": "",
+    "text": "2.3 一致性学习与伪标签方法",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P018",
+    "style": "",
+    "text": "一致性学习要求模型在不同输入扰动或训练状态下产生相近预测。Temporal Ensembling 将跨训练轮次的预测进行时间集成，构造一致性目标[15]；Mean Teacher 对模型参数进行指数滑动平均，形成教师模型以提供学习目标[16]。MixMatch 将增强预测平均、标签锐化与 MixUp 结合，构建统一的半监督训练流程[17]。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P019",
+    "style": "",
+    "text": "伪标签选择需要协调监督质量与数据利用率。FixMatch 根据弱增强预测生成高置信伪标签，并约束强增强视图的输出[5]。FlexMatch 根据类别学习状态调整逐类阈值[18]。FreeMatch 进一步通过预测统计估计整体和逐类学习状态，结合自适应阈值与类别公平性正则改善无标签数据利用[6]。SoftMatch 则采用截断高斯函数进行置信度软加权，缓解硬筛选带来的数量与质量取舍[19]。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P020",
+    "style": "",
+    "text": "这些研究为伪标签生成、筛选和加权提供了基础。在多标签任务中，监督选择需要细化到“图像—类别”对，并同时考虑类别存在和缺失。本文沿用弱强增强一致性与教师模型，将筛选过程扩展为逐类正负选择，并对两侧损失分别归一化。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P021",
+    "style": "",
+    "text": "2.4 半监督多标签学习",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P022",
+    "style": "",
+    "text": "半监督多标签学习同时面临标签依赖、未知正标签数量和伪标签噪声等问题。UPS 联合利用置信度与不确定性选择伪标签，并引入负伪标签学习，其研究包含多标签分类设置[8]。CAP 根据有标签数据估计类别分布，为不同类别分别确定正、负伪标签选择规则，强调了类别频率对多标签伪标签生成的作用[7]。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P023",
+    "style": "",
+    "text": "近期工作从标签先验和特征分布等角度进一步研究该问题。PCLP 通过结构因果模型构建相关标签先验，并在变分标签增强框架中约束伪标签关系[20]。S²ML²-BBAM 针对逐标签正负特征分布的方差偏差，引入平衡二元角度间隔损失及原型驱动负采样[21]。DiCaP 从伪标签正确性出发估计后验精确率，对伪标签进行校准加权，并对模糊区域引入对比学习[9]。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P024",
+    "style": "",
+    "text": "这些研究表明，多标签伪监督需要综合考虑类别分布、标签关系及候选质量。本文以 FreeMatch 的一致性训练思路为基础，借鉴 CAP 的类别分布感知选择机制，采用近期预测队列估计逐类分位数，并加入正负置信边界。当前方法使用预测概率构造置信权重，没有实现 UPS 的不确定性估计或 DiCaP 的后验精确率校准。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P025",
+    "style": "",
+    "text": "在此基础上，本文针对 MUSeg 中不同尾类的错误模式设置人工类别参数，分析正候选预算、正置信下界和可信监督强度的作用。该研究重点是相关机制在井下少标注多标签任务中的适配及行为分析，其效果需要通过统一条件下的对照实验评价。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P026",
+    "style": "",
+    "text": "2.5 类别不均衡与长尾多标签学习",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P027",
+    "style": "",
+    "text": "类别不均衡可以通过损失重权、分类间隔调整和训练阶段解耦等方式处理。Focal Loss 针对密集检测中的大量易分类样本，降低其损失贡献[22]。Class-Balanced Loss 根据有效样本数确定类别权重，以调节不同频次类别的训练贡献[23]。LDAM 从类别相关的分类间隔出发处理低频类别学习[24]，解耦学习则区分表示学习与分类器调整阶段，研究不同采样策略的影响[25]。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P028",
+    "style": "",
+    "text": "多标签任务还存在类内正负不均衡与标签共现问题。Distribution-Balanced Loss 在重权时考虑标签共现，并通过负容忍正则缓解负标签对训练的影响[26]。ASL 对正负标签采用不同的聚焦机制，通过降低易负样本贡献处理多标签不均衡[27]。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P029",
+    "style": "",
+    "text": "本文在有标签分支采用有效样本数权重，并仅对真实正标签加权。在无标签分支，对正负伪标签分别归一化，以协调两侧监督贡献。对于尾类，进一步根据候选误选、覆盖不足和可信正例稀缺等诊断结果，设置差异化固定参数。实验同时报告整体指标、尾类指标和预测转移，考察这些控制带来的收益与代价。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P030",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P031",
+    "style": "1",
+    "text": "3. Method",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P032",
+    "style": "2",
+    "text": "3.1 MUSeg数据集与整体框架",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P033",
+    "style": "",
+    "text": "MUSeg 是Li等人构建的面向复杂井下场景的多模态语义分割数据集，于 2025年发表于Scientific Data。该数据集使用Microsoft Azure Kinect DK获取数据，并对15类井下语义目标进行标注[1]。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P034",
+    "style": "",
+    "text": "本文则使用MUSeg的RGB图像开展半监督多标签分类任务的研究。一幅井下图像可能同时包含人员、采矿设备、支护设备、电缆等多种语义类别，因此需要同时预测图像中各类别的存在性。为获得图像级标签，将原始区域标注转换为类别存在性向量，设图像x_{i}的标注区域集合为R_{i}，区域r的类别为lr，有效类别集合为C，则图像级标签定义为y_{ic}=1​∃r∈R_{i}, lr=c。背景类别不计入有效类别，同一类别的多个区域合并为一个正标签。转换后，每幅图像对应一个 C维多热向量 y_{i}∈0,1^{C}，其中C=15。模型使用图像及类别存在性进行训练，区域的位置和形状不参与分类损失计算。",
+    "math": 8,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P035",
+    "style": "",
+    "text": "训练、验证与测试集合按文件名定义的位置组划分，避免同组图像跨集合出现。在训练集内部，按照矿井来源分层抽取有标签图像，其余图像隐藏标签作为无标签数据，即将训练图像划分为有标签集合D_{L}=x_{i},y_{i}_{i=1}^{N_{L}}和无标签集合D_{U}=u_{j}_{j=1}^{N_{U}}。",
+    "math": 2,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P036",
+    "style": "",
+    "text": "整体框架包含标签相关性图分类器、教师—学生分支、双阈值选择器和尾类可靠性控制组成。标签图用于建模类别共现关系；教师在无标签弱增强视图上生成候选目标；双阈值分别选择正、负伪标签；可靠性控制进一步调节部分尾类的正伪标签预算、正置信下界和真实正监督强度。类别先验与标签共现统计均仅由有标签训练子集计算。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P037",
+    "style": "2",
+    "text": "3.2 基于标签相关性的图分类器",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P038",
+    "style": "",
+    "text": "井下图像通常同时包含多种语义目标，不同类别之间存在可利用的共现结构。为将类别间的统计上下文引入分类器学习，本文参考ML-GCN[2]构建标签图分类器，通过图卷积将类别嵌入映射为相互关联的分类权重。该模块包括标签关系图构建和图分类器生成两个部分。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P039",
+    "style": "",
+    "text": "先进行标签关联分析。为验证当前数据集具有可用于构图的标签关系，本文依据有标签训练集合D_{L}进行统计。设其包含N_{L}幅图像，统计类别c的出现次数n_{c}=i=1N_{L}y_{ic}及其与类别j的共现次数分别为n_{cj}=i=1N_{L}y_{ic}y_{ij}, 当n_{c}>0时，定义条件共现概率P_{cj}=n_{cj}/n_{c}。由于高频类别即使在独立条件下也可能具有较高的共现概率，进一步采用提升度衡量标签关联：",
+    "math": 8,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P040",
+    "style": "",
+    "text": "Lift_{cj}=(Pj∣c)/(Pj)=(N_{L}n_{cj})/(n_{c}n_{j}),  n_{c}n_{j}>0.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P041",
+    "style": "",
+    "text": "提升度大于1表示实际共现超过类别独立假设下的预期。该指标用于分析标签关系，不作为后续图构造的额外筛选条件。图1详细展示了有标签子集的条件共现概率及代表性标签对的关联强度。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P042",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 1
+  },
+  {
+    "kind": "paragraph",
+    "id": "P043",
+    "style": "",
+    "text": "图1有标签训练子集的标签共现结构与关联强度。 统计基于439幅有标签图像。（a）条件共现概率矩阵，行表示条件类别，列表示目标类别，对角线不参与展示；（b）代表性标签对的提升度及按位置组Bootstrap得到的95%百分位区间，竖直虚线对应独立情况下的Lift值1。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P044",
+    "style": "",
+    "text": "之后，开始标签关系图的构建。对于未在有标签子集中出现的类别，其条件共现概率的非对角项设为零；所有类别的对角项设为1，即",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P045",
+    "style": "",
+    "text": "P_{cj}=1,c=j,n_{cj}/n_{c},c≠j, n_{c}>0,0,c≠j, n_{c}=0.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P046",
+    "style": "",
+    "text": "首先通过共现阈值t_{g}筛选类别间的连接，并将自环与邻居边分开处理B_{cj}=Ic≠j IP_{cj}≥t_{g}，随后采用ML-GCN的列重加权规则，并单独添加单位自环：",
+    "math": 2,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P047",
+    "style": "",
+    "text": "A_{cj}=(0.25B_{cj})/(k=1CB_{kj}+ε)+δ_{cj},",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P048",
+    "style": "",
+    "text": "其中，ε=10^{-6}用于数值稳定，δ_{cj}为Kronecker符号。该操作使每个非空列的非自环权重之和约为0.25，自环权重为1，从而限制邻居数量变化对信息聚合总量的直接影响。当前实验取t_{g}=0.3。",
+    "math": 3,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P049",
+    "style": "",
+    "text": "令D为依据重加权矩阵A的行和构造的对角矩阵：D_{cc}=j=1CA_{cj}，再对A转置并进行归一化，得到",
+    "math": 4,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P050",
+    "style": "",
+    "text": "A=D^{-(1)/(2)}A^{T}D^{-(1)/(2)}.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P051",
+    "style": "",
+    "text": "由于条件共现关系具有方向性，A一般仍为非对称矩阵。标签图仅由 D_{L}构建，不使用无标签图像的隐藏真实标签以及验证集、测试集标签；A与A在训练开始前计算，并在训练过程中保持固定。",
+    "math": 4,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P052",
+    "style": "",
+    "text": "之后，构建基于标签相关性的图分类器，通过图卷积将类别嵌入映射为相关联的分类权重，整体流程如图2：",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P053",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 1
+  },
+  {
+    "kind": "paragraph",
+    "id": "P054",
+    "style": "",
+    "text": "图2 基于标签相关性的图分类器。流程依据有标签训练集预先构建固定传播矩阵；标签分支将GloVe初始化的可学习类别嵌入经两层GCN映射为分类权重；视觉分支通过ResNet-101与全局最大池化提取图像表示。两路输出通过内积生成类别分数，逐类Sigmoid得到多标签存在概率。虚线表示两层GCN共享的固定图输入。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P055",
+    "style": "",
+    "text": "视觉分支采用ResNet[28]提取特征，并通过全局最大池化得到图像表示：",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P056",
+    "style": "",
+    "text": "vx=GMPF_{θ_{v}}x)∈R^{d}.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P057",
+    "style": "",
+    "text": "其中，F_{θ_{v}}为视觉特征提取器，d为特征维度。再令E∈R^{C×d_{e}}为采用GloVe词向量[29]初始化的可学习类别嵌入。通过两层图卷积生成类别分类权重：",
+    "math": 3,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P058",
+    "style": "",
+    "text": "H=LeakyReLU_{0.2}AEW_{0},  W_{cls}=AHW_{1}.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P059",
+    "style": "",
+    "text": "其中，W_{cls}∈R^{C×d}，每一行对应一个类别的分类权重，最终类别预测为：",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P060",
+    "style": "",
+    "text": "zx=vxW_{cls}^{⊤},  px=σzx.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P061",
+    "style": "",
+    "text": "其中，sigmoid函数对各类别独立计算存在概率。当前模型采用 ResNet-101、300维初始类别嵌入、1024维图卷积隐藏层和 2048 维视觉表示。训练期间，视觉网络、类别嵌入及图卷积参数共同更新。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P062",
+    "style": "2",
+    "text": "3.3 FreeMatch方法的改进",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P063",
+    "style": "3",
+    "text": "3.3.1 面向单标签分类的FreeMatch",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P064",
+    "style": "",
+    "text": "FreeMatch是Wang等人提出的半监督分类方法，发表于ICLR 2023，其核心思想是根据模型的学习状态动态调整伪标签置信阈值[6]。原始方法面向每幅图像对应单个类别的分类设置：模型根据无标签弱增强视图的预测生成类别伪标签，筛选满足置信要求的样本，再约束其强增强视图的预测。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P065",
+    "style": "",
+    "text": "FreeMatch主要包含自适应阈值和自适应类别公平性正则。前者利用预测统计的指数滑动平均估计整体及逐类学习状态，从而调整筛选阈值；后者依据历史预测分布调节类别贡献，鼓励模型产生具有类别多样性的预测。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P066",
+    "style": "",
+    "text": "本文选择 FreeMatch作为改良基础，主要考虑以下三个方面。首先，MUSeg 的有标签图像数量有限，需要利用无标签图像提供额外训练信号，FreeMatch 的弱强增强一致性学习流程与这一需求相符。其次，MUSeg各类别的样本数量和识别难度存在差异，类别级动态筛选思想为调整不同类别的伪标签选择提供了基础。最后，多标签训练中的类别不均衡容易影响预测分布，FreeMatch对历史预测统计与类别贡献的关注，为构建多标签正则化目标提供了参考。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P067",
+    "style": "",
+    "text": "因此，本文采用FreeMatch的一致性学习框架与预测统计思想，并针对多标签任务重新设计预测方式、伪标签筛选和损失计算。原始 FreeMatch 基于单个预测类别进行样本选择，而 MUSeg 图像可能同时包含多个类别，因此需要进一步区分每个类别的正、负及不确定预测。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P068",
+    "style": "3",
+    "text": "3.3.2 面向多标签分类的ML-FreeMatch",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P069",
+    "style": "",
+    "text": "本文将面向MUSeg多标签任务构建的改良方法命名为ML-FreeMatch（Multi-Label FreeMatch，多标签自适应匹配）。该方法以FreeMatch的训练思想为基础，将类别互斥的预测方式改为独立 sigmoid 输出，并结合CAP的类别分布感知思想，对每个“图像—类别”对分别进行正、负伪标签选择。其主要改动包括教师软目标生成、在线类别分布估计和正负双阈值筛选。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P070",
+    "style": "",
+    "text": "首先通过教师—学生结构在无标签弱增强视图上生成候选目标，采用Mean Teacher的参数平均思想构建教师模型[16]。对于无标签图像u_{j}，分别生成弱增强视图a_{w}u_{j}和强增强视图a_{s}u_{j}。教师在弱增强视图上的输出及逐类概率为",
+    "math": 3,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P071",
+    "style": "",
+    "text": "z_{j}^{w}=f_{θ}a_{w}u_{j},  p_{jc}=σz_{jc}^{w}.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P072",
+    "style": "",
+    "text": "其中，θ为教师参数。学生通过梯度下降更新，教师参数在学生有效更新后进行指数滑动平均：θ←μθ+1-μθ.",
+    "math": 2,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P073",
+    "style": "",
+    "text": "然后是类别先验与在线分布估计。受CAP类别分布感知伪标签方法启发[7]，利用有标签训练图像估计类别正例先验π_{c}=(n_{c})/(N_{L})。由于多个类别可以同时出现在同一图像中，类别先验无需在类别之间归一化。为在线估计教师分数分布，维护容量为K的先进先出预测队列，",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P074",
+    "style": "",
+    "text": "Q_{t}=Last_{K}Q_{t-1}⊕P_{t}^{w}",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P075",
+    "style": "",
+    "text": "其中，P_{t}^{w}为当前批次未经温度缩放的教师概率，⊕表示按图像追加预测记录。当前实现取K=2048。",
+    "math": 3,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P076",
+    "style": "",
+    "text": "最后是正负双阈值选择。每次迭代先加入到当前批次的教师预测，再移除超过容量的最早记录。令 Q_{c,t}q表示第t步队列中类别c的经验q分位数，定义正、负阈值为",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P077",
+    "style": "",
+    "text": "τ_{c,t}^{+}=max​b_{c}^{+}, Q_{c,t}1-η_{c}^{+}π_{c},",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P078",
+    "style": "",
+    "text": "τ_{c,t}^{-}=min​b_{c}^{-}, Q_{c,t}η_{c}^{-}1-π_{c}.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P079",
+    "style": "",
+    "text": "其中，η_{c}^{+},η_{c}^{-}∈0,1控制正、负侧的分位点；b_{c}^{+}和 b_{c}^{-}分别为正阈值下界与负阈值上界，并满足0≤b_{c}^{-}<0.5<b_{c}^{+}≤1。对应的选择掩码为",
+    "math": 4,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P080",
+    "style": "",
+    "text": "m_{jc}^{+}=1p_{jc}≥τ_{c,t}^{+},  m_{jc}^{-}=1p_{jc}≤τ_{c,t}^{-},",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P081",
+    "style": "",
+    "text": "m_{jc}=m_{jc}^{+}∨m_{jc}^{-}.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P082",
+    "style": "",
+    "text": "高于正阈值的项参与正侧学习，低于负阈值的项参与负侧学习，两者之间的项被忽略。默认设置为b_{c}^{+}=0.95、b_{c}^{-}=0.05、η_{c}^{+}=η_{c}^{-}=0.5。对于有标签子集中没有正例的类别，禁用其正伪标签；若有标签图像全部属于该类别，则禁用其负伪标签。将某一侧的η_{c}^{±}设为零，也会关闭该侧选择。",
+    "math": 4,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P083",
+    "style": "",
+    "text": "通过上述改造，ML-FreeMatch将图像级单类别选择扩展为逐类别的正负选择，并利用类别先验、近期预测分布和置信边界共同确定候选范围。这里的双阈值设计借鉴 CAP，属于本文对 FreeMatch多标签训练流程的适配；具体损失由有监督项、正负分别归一化的一致性项和多标签预测正则共同构成。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P084",
+    "style": "2",
+    "text": "3.4 尾类可靠性控制",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P085",
+    "style": "",
+    "text": "不同类别的标注数量和伪标签错误模式存在差异，仅使用统一参数难以同时满足各尾类的学习需求。本文在 ML-FreeMatch基础上，对尾类采用差异化的固定控制参数。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P086",
+    "style": "",
+    "text": "尾类的定义。参考长尾多标签研究中按训练正样本图像数进行类别分组的思路[26]，本文在当前 MUSeg 实验协议下定义T=c∣0<n_{c}<30。在20%标注比例、随机种子为 42 的有标签子集中，四个最低频类别的正样本数分别为 15、16、24 和 27，下一类别为 42。因此，采用30作为本次划分的尾类阈值，得到 container、door、person 和 rescue equipment 四类。",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P087",
+    "style": "",
+    "text": "然后是控制参数与依据。根据类别的诊断结果，分别调整正伪标签预算、正置信下界和真实正监督强度，分位数阈值仍随教师预测更新，而类别级覆盖参数由人工指定。具体设置如下：",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P088",
+    "style": "",
+    "text": "对于 container，高置信正候选仍存在误选，因此将正预算系数由 0.5 降至 0.25。该操作提高正分位点，使正阈值提高或保持不变，以收紧正伪标签选择。它不直接改变负侧掩码。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P089",
+    "style": "",
+    "text": "对于 door，已有高置信正候选较为准确，而扩大预算会引入质量较低的边际候选，因此保持默认筛选设置。共享模型参数仍随联合训练更新，该类的预测也可能随之变化。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P090",
+    "style": "",
+    "text": "对于 person，默认正置信下界限制了候选覆盖，因此将其由 0.95 降至 0.85。该操作允许更多潜在正候选参与学习；若对应分位数高于下界，最终阈值仍由分位数决定。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P091",
+    "style": "",
+    "text": "对于 rescue equipment，真实正样本和教师正候选均较少，单纯放宽筛选边界难以提供充分监督。因此，在原类别平衡权重之上，将真实正标签监督损失乘以 2，以增强可信正监督。该操作不直接加倍伪标签损失，也不改变负伪标签选择。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P092",
+    "style": "2",
+    "text": "3.5 损失函数",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P093",
+    "style": "3",
+    "text": "3.5.1 有监督损失",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P094",
+    "style": "",
+    "text": "有监督分支采用逐元素二元交叉熵：",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P095",
+    "style": "",
+    "text": "lz,q=-qlogσz-1-qlog1-σz).",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P096",
+    "style": "",
+    "text": "\t同时在有监督损失中，为了调节不同类别真实正标签的学习贡献，还采用了基于有效样本数的重权思想[9]。令n_{c}=maxn_{c},1，定义",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P097",
+    "style": "",
+    "text": "w_{c}=(1-β)/(1-β^{n_{c}}),  w_{c}=clip​(w_{c})/(C^{-1}dw_{d}),w_{min},w_{max}.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P098",
+    "style": "",
+    "text": "类别平衡权重仅作用于真实正标签，逐项权重为a_{ic}=y_{ic}w_{c}+1-y_{ic}，记有标签弱增强图像的学生输出为z_{i}^{L}=f_{θ}a_{w}x_{i}，结合尾类监督倍数后，监督损失为",
+    "math": 2,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P099",
+    "style": "",
+    "text": "L_{sup}=(i,ca_{ic}1+κ_{c}-1y_{ic}lz_{ic}^{L},y_{ic})/(maxi,ca_{ic},1).",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P100",
+    "style": "",
+    "text": "其中，κ_{c}仅改变分子，归一化分母保持原样。对于 rescue equipment，κ_{c}=2，其余类别为1。",
+    "math": 2,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P101",
+    "style": "3",
+    "text": "3.5.2 无监督损失",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P102",
+    "style": "",
+    "text": "无监督分支使用温度调整后的教师软目标：",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P103",
+    "style": "",
+    "text": "q_{jc}=clip​σz_{jc}^{w}/T,10^{-6},1-10^{-6}",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P104",
+    "style": "",
+    "text": "选择掩码仍依据未经温度缩放的p_{jc}计算。为区分候选的置信程度，定义根据未加温度的教师概率构造置信权重：",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P105",
+    "style": "",
+    "text": "v_{jc}^{+}=m_{jc}^{+}p_{jc}^{γ},  v_{jc}^{-}=m_{jc}^{-}1-p_{jc}^{γ}.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P106",
+    "style": "",
+    "text": "其中，T=0.5、γ=2。默认无监督分支不额外施加监督类别权重。记学生强增强输出为 z_{j}^{s}=f_{θ}a_{s}u_{j}，得到S^{±}=j,cv_{jc}^{±}，则正负两侧分别计算加权平均损失及无监督损失如下：",
+    "math": 4,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P107",
+    "style": "",
+    "text": "L_{u}^{±}=(j,cv_{jc}^{±}lz_{jc}^{s},q_{jc})/(maxS^{±},ϵ),L_{u}=(L_{u}^{+}+L_{u}^{-})/(max​1S^{+}>0+1S^{-}>0,1).",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P108",
+    "style": "",
+    "text": "两侧均非空时，取各自加权均值的平均；仅一侧非空时，仅使用该侧；两侧为空时，无监督损失为零。该聚合方式避免大量负项仅凭数量主导一致性目标。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P109",
+    "style": "3",
+    "text": "3.5.3 正则化损失",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P110",
+    "style": "",
+    "text": "借鉴 FreeMatch对预测统计和类别平衡的正则化思想[6]，本文构建多标签掩码下的置信度项与历史统计项。令学生强增强概率为s_{jc}=σz_{jc}^{s}，在选中项上计算二元熵：",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P111",
+    "style": "",
+    "text": "L_{conf}=-(j,cm_{jc}s_{jc}logs_{jc}+1-s_{jc}log1-s_{jc})/(maxj,cm_{jc},1).",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P112",
+    "style": "",
+    "text": "\t同时，维护教师平均分数r_{t,c}和预测正标签相对频率h_{t,c}：",
+    "math": 2,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P113",
+    "style": "",
+    "text": "r_{t,c}=αr_{t-1,c}+1-α(1)/(B_{U})jp_{jc},",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P114",
+    "style": "",
+    "text": "k_{t,c}=j1p_{jc}>0.5,  h_{t,c}=αh_{t-1,c}+1-α(k_{t,c})/(dk_{t,d}).",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P115",
+    "style": "",
+    "text": "其中，B_{U}为无标签批大小。当本批次没有预测正标签时，保持h_{t}=h_{t-1}。初始值为r_{0,c}=0.5、h_{0,c}=1/C。之后，令V=c:jm_{jc}>0为当前至少包含一个选中项的类别集合。在该集合上定义b_{c}=(jm_{jc}s_{jc})/(jm_{jc}),b_{c}=(b_{c})/(d∈Vb_{d}),r_{c}=(r_{t,c})/(d∈Vr_{t,d})以受限的逆预测频率构造类别权重：\nu_{c}=min​(1)/(maxh_{t,c},ϵ),u_{max},  u_{c}=(u_{c})/(d∈Vu_{d}).",
+    "math": 7,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P116",
+    "style": "",
+    "text": "得到类别平衡正则最终为L_{fair}=-c∈Vu_{c}r_{c}logb_{c}，该项依据教师历史统计调节类别贡献，不要求真实多标签边际分布均匀。最终预测正则为",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P117",
+    "style": "",
+    "text": "L_{e}=clip​L_{conf}+λ_{f}L_{fair},0,L_{max}.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P118",
+    "style": "",
+    "text": "当没有选中项时，L_{e}=0。所有概率、分母及对数输入均进行数值稳定处理。模型的最终损失函数为：",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P119",
+    "style": "",
+    "text": "L=L_{sup}+λ_{u}L_{u}+λ_{e}L_{e}",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P120",
+    "style": "",
+    "text": "当前配置中，总损失权重分别为λ_{u}=1.0、λ_{e}=0.02，正则内部权重为 λ_{f}=0.15。",
+    "math": 3,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P121",
+    "style": "1",
+    "text": "4. Experiments",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P122",
+    "style": "2",
+    "text": "4.1 实验配置",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P123",
+    "style": "",
+    "text": "本文在MUSeg井下场景数据集上开展实验。MUSeg 原始数据包含来自六个矿井的 3,171 对 RGB 与深度图像，以及 15 类语义标注[1]。本文使用 RGB 图像，并将区域标注转换为图像级多标签。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P124",
+    "style": "",
+    "text": "去除 11 幅仅包含背景的图像后，得到 3,160 幅分类图像。为减少同一位置相邻拍摄图像带来的评估偏差，训练、验证和测试集合按文件名前四段定义的位置组划分。具体设置如表1所示。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P125",
+    "style": "",
+    "text": "表1 数据划分与标注设置",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "table",
+    "id": "T01",
+    "rows": [
+      [
+        "数据子集",
+        "图像数量",
+        "标签使用方式"
+      ],
+      [
+        "训练集",
+        "2,212",
+        "用于构建监督与半监督实验"
+      ],
+      [
+        "有标签训练子集",
+        "439",
+        "保留完整图像级标签"
+      ],
+      [
+        "无标签训练子集",
+        "1,773",
+        "训练时隐藏标签"
+      ],
+      [
+        "验证集",
+        "632",
+        "模型选择与参数分析"
+      ],
+      [
+        "测试集",
+        "316",
+        "最终性能评估"
+      ]
+    ]
+  },
+  {
+    "kind": "paragraph",
+    "id": "P126",
+    "style": "",
+    "text": "在约 20% 标注设置下，有标签与无标签图像在各矿井来源内分别抽样。各方法使用相同的数据成员和随机划分。其中尾类集合为 container、door、person 和 rescue equipment。在当前有标签子集中，其正样本图像数分别为 24、27、16 和 15。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P127",
+    "style": "2",
+    "text": "4.2 评估指标",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P128",
+    "style": "",
+    "text": "\t本文采用 mAP、Precision、Recall、F1评价整体性能，并使用尾类指标分析低频类别。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P129",
+    "style": "3",
+    "text": "4.2.1 Precision、Recall与F1",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P130",
+    "style": "",
+    "text": "对于 Precision、Recall 和 F1，将预测概率按统一阈值二值化：",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P131",
+    "style": "",
+    "text": "y_{ic}=1p_{ic}>0.5.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P132",
+    "style": "",
+    "text": "该阈值与训练中的正、负伪标签筛选阈值分别设置。对于类别c，定义",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P133",
+    "style": "",
+    "text": "P_{c}=(TP_{c})/(TP_{c}+FP_{c}),  R_{c}=(TP_{c})/(TP_{c}+FN_{c}),",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P134",
+    "style": "",
+    "text": "F1_{c}=(2P_{c}R_{c})/(P_{c}+R_{c}).",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P135",
+    "style": "3",
+    "text": "4.2.2平均精度均值",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P136",
+    "style": "",
+    "text": "\t类别c的平均精度为",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P137",
+    "style": "",
+    "text": "AP_{c}=kR_{c,k}-R_{c,k-1}P_{c,k}",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P138",
+    "style": "",
+    "text": "\t所有类别的平均精度均值",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P139",
+    "style": "",
+    "text": "mAP=(1)/(C_{+})c∈C_{+}AP_{c}",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P140",
+    "style": "",
+    "text": "其中，C_{+}为评估集中包含正例的类别集合。AP根据连续预测分数排序计算，不使用二值预测作为输入。",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P141",
+    "style": "3",
+    "text": "4.2.3尾类指标",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P142",
+    "style": "",
+    "text": "对固定尾类集合T，计算",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P143",
+    "style": "",
+    "text": "Tail-mAP=(1)/(T)c∈TAP_{c},",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P144",
+    "style": "",
+    "text": "P_{tail}=(1)/(T)c∈TP_{c},  R_{tail}=(1)/(T)c∈TR_{c}.",
+    "math": 1,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P145",
+    "style": "2",
+    "text": "4.3实验结果",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P146",
+    "style": "",
+    "text": "设置以下三组实验来验证半监督的有效性：",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P147",
+    "style": "",
+    "text": "（1）全监督：使用全部训练标签，不使用无监督损失。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P148",
+    "style": "",
+    "text": "（2）20%标签监督：仅使用相同的439幅有标签图像，不利用无标签图像。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P149",
+    "style": "",
+    "text": "（3）半监督：使用相同有标签子集及其余无标签图像进行半监督训练，采用默认双阈值，是当前的baseline。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P150",
+    "style": "",
+    "text": "表2 主实验测试结果",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "table",
+    "id": "T02",
+    "rows": [
+      [
+        "方法",
+        "mAP",
+        "P",
+        "R",
+        "Tail-mAP",
+        "Tail-P",
+        "Tail-R"
+      ],
+      [
+        "全监督",
+        "73.68",
+        "79.14",
+        "67.26",
+        "67.31",
+        "87.91",
+        "44.16"
+      ],
+      [
+        "20%标签监督",
+        "54.73",
+        "70.02",
+        "56.06",
+        "33.49",
+        "37.20",
+        "12.36"
+      ],
+      [
+        "半监督",
+        "60.43",
+        "64.42",
+        "67.43",
+        "45.35",
+        "50.35",
+        "38.49"
+      ]
+    ]
+  },
+  {
+    "kind": "paragraph",
+    "id": "P151",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P152",
+    "style": "",
+    "text": "表3 尾类控制前后的逐类测试结果",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "table",
+    "id": "T03",
+    "rows": [
+      [
+        "类别",
+        "AP：控制前→后",
+        "Precision：控制前→后",
+        "Recall：控制前→后"
+      ],
+      [
+        "container",
+        "40.21→44.28",
+        "39.13→45.45",
+        "34.62→38.46"
+      ],
+      [
+        "door",
+        "59.44→64.86",
+        "52.63→62.50",
+        "58.82→58.82"
+      ],
+      [
+        "person",
+        "23.52→32.18",
+        "25.00→35.71",
+        "25.00→41.67"
+      ],
+      [
+        "rescue equipment",
+        "19.89→35.92",
+        "25.00→46.15",
+        "6.67→40.00"
+      ]
+    ]
+  },
+  {
+    "kind": "paragraph",
+    "id": "P153",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P154",
+    "style": "2",
+    "text": "4.4 消融实验",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P155",
+    "style": "3",
+    "text": "4.4.1多标签与单标签",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P156",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P157",
+    "style": "3",
+    "text": "4.4.2 与其他半监督方法",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P158",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P159",
+    "style": "3",
+    "text": "4.4.3 损失函数的对比",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P160",
+    "style": "",
+    "text": "\t",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P161",
+    "style": "3",
+    "text": "4.4.4 双阈值与单阈值",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P162",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P163",
+    "style": "3",
+    "text": "4.4.5 尾类可靠性控制",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P164",
+    "style": "",
+    "text": "\t",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P165",
+    "style": "2",
+    "text": "4.5 Grad-CAM可视化分析[30]",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P166",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P167",
+    "style": "1",
+    "text": "5. Conclusion",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P168",
+    "style": "",
+    "text": "\t本文研究了 MUSeg 井下场景中的半监督多标签图像分类问题，构建了结合标签相关性建模、正负伪标签筛选与尾类控制的训练框架。通过将区域标注转换为图像级多标签，采用 ML-GCN 建模类别共现关系，并将 FreeMatch 的一致性学习流程适配为逐类别的正负选择。该方法结合有标签类别先验与近期教师预测分布确定双阈值，利用软目标 BCE 和正负分别归一化协调无标签监督信号。在此基础上，根据不同尾类的候选误选、覆盖不足及可信正例稀缺问题，设置差异化的伪标签预算、置信下界和监督权重。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P169",
+    "style": "",
+    "text": "在当前约 20% 标注的实验设置下，半监督模型的整体 mAP 达到 60.43%，Tail-mAP 达到 45.35%，相较于仅使用相同标注子集的监督基线，分别提高 5.70 和11.86 个百分点。结果表明，利用无标签图像能够在当前数据划分下改善整体识别与尾类排序性能。尾类控制的逐类结果进一步说明，不同类别需要结合具体错误模式调整监督策略，其收益也伴随着精确率与召回率之间的取舍。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P170",
+    "style": "",
+    "text": "当前研究仍存在一定局限。实验主要集中于 MUSeg 数据集及有限划分，类别级控制参数依赖人工诊断，模型性能与充分标注监督仍有差距。后续将通过多随机种子、更多半监督方法和模块消融开展系统验证，并进一步研究自动类别可靠性估计，以减少人工参数依赖。同时，将结合跨矿井评估考察场景分布变化对标签关系和伪标签质量的影响，验证方法在不同井下环境中的适用性。",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P171",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P172",
+    "style": "1",
+    "text": "References",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P173",
+    "style": "",
+    "text": "[1] Li, S., et al. MUSeg: A Multimodal Semantic Segmentation Dataset for Complex Underground Mine Scenes. Scientific Data, 12:1160, 2025.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P174",
+    "style": "",
+    "text": "[2] Chen, Z.-M., Wei, X.-S., Wang, P., and Guo, Y. Multi-Label Image Recognition With Graph Convolutional Networks. CVPR, 2019.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P175",
+    "style": "",
+    "text": "[3] Wang, J., et al. CNN-RNN: A Unified Framework for Multi-Label Image Classification. CVPR, 2016.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P176",
+    "style": "",
+    "text": "[4] Lanchantin, J., Wang, T., Ordonez, V., and Qi, Y. General Multi-Label Image Classification With Transformers. CVPR, 2021.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P177",
+    "style": "",
+    "text": "[5] Sohn, K., et al. FixMatch: Simplifying Semi-Supervised Learning with Consistency and Confidence. NeurIPS, 2020.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P178",
+    "style": "",
+    "text": "[6] Wang, Y., et al. FreeMatch: Self-Adaptive Thresholding for Semi-Supervised Learning. ICLR, 2023.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P179",
+    "style": "",
+    "text": "[7] Xie, M.-K., et al. Class-Distribution-Aware Pseudo-Labeling for Semi-Supervised Multi-Label Learning. NeurIPS, 2023.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P180",
+    "style": "",
+    "text": "[8] Rizve, M. N., Duarte, K., Rawat, Y. S., and Shah, M. In Defense of Pseudo-Labeling: An Uncertainty-Aware Pseudo-label Selection Framework for Semi-Supervised Learning. ICLR, 2021.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P181",
+    "style": "",
+    "text": "[9] Han, B., et al. DiCaP: Distribution-Calibrated Pseudo-labeling for Semi-Supervised Multi-Label Learning. arXiv:2511.20225, 2025.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P182",
+    "style": "",
+    "text": "[10] Xie, E., et al. SegFormer: Simple and Efficient Design for Semantic Segmentation with Transformers. NeurIPS, 2021.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P183",
+    "style": "",
+    "text": "[11] Zhang, J., et al. CMX: Cross-Modal Fusion for RGB-X Semantic Segmentation With Transformers. IEEE Transactions on Intelligent Transportation Systems, 24(12):14679–14694, 2023.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P184",
+    "style": "",
+    "text": "[12] Chen, T., Xu, M., Hui, X., Wu, H., and Lin, L. Learning Semantic-Specific Graph Representation for Multi-Label Image Recognition. ICCV, 2019.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P185",
+    "style": "",
+    "text": "[13] Liu, S., Zhang, L., Yang, X., Su, H., and Zhu, J. Query2Label: A Simple Transformer Way to Multi-Label Classification. arXiv:2107.10834, 2021.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P186",
+    "style": "",
+    "text": "[14] Ridnik, T., Sharir, G., Ben-Cohen, A., Ben-Baruch, E., and Noy, A. ML-Decoder: Scalable and Versatile Classification Head. WACV, 2023.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P187",
+    "style": "",
+    "text": "[15] Laine, S., and Aila, T. Temporal Ensembling for Semi-Supervised Learning. ICLR, 2017.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P188",
+    "style": "",
+    "text": "[16] Tarvainen, A., and Valpola, H. Mean Teachers Are Better Role Models: Weight-Averaged Consistency Targets Improve Semi-Supervised Deep Learning Results. NeurIPS, 2017.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P189",
+    "style": "",
+    "text": "[17] Berthelot, D., et al. MixMatch: A Holistic Approach to Semi-Supervised Learning. NeurIPS, 2019.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P190",
+    "style": "",
+    "text": "[18] Zhang, B., et al. FlexMatch: Boosting Semi-Supervised Learning with Curriculum Pseudo Labeling. NeurIPS, 2021.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P191",
+    "style": "",
+    "text": "[19] Chen, H., et al. SoftMatch: Addressing the Quantity-Quality Trade-off in Semi-supervised Learning. ICLR, 2023.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P192",
+    "style": "",
+    "text": "[20] Liu, B., Xu, N., Fang, X., and Geng, X. Correlation-Induced Label Prior for Semi-Supervised Multi-Label Learning. ICML, 2024.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P193",
+    "style": "",
+    "text": "[21] Li, X., Liang, S., Li, C., Wang, P., and Gu, F. Semi-supervised Multi-label Learning with Balanced Binary Angular Margin Loss. NeurIPS, 2024.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P194",
+    "style": "",
+    "text": "[22] Lin, T.-Y., Goyal, P., Girshick, R., He, K., and Dollár, P. Focal Loss for Dense Object Detection. ICCV, 2017.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P195",
+    "style": "",
+    "text": "[23] Cui, Y., Jia, M., Lin, T.-Y., Song, Y., and Belongie, S. Class-Balanced Loss Based on Effective Number of Samples. CVPR, 2019.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P196",
+    "style": "",
+    "text": "[24] Cao, K., Wei, C., Gaidon, A., Arechiga, N., and Ma, T. Learning Imbalanced Datasets with Label-Distribution-Aware Margin Loss. NeurIPS, 2019.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P197",
+    "style": "",
+    "text": "[25] Kang, B., et al. Decoupling Representation and Classifier for Long-Tailed Recognition. ICLR, 2020.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P198",
+    "style": "",
+    "text": "[26] Wu, T., Huang, Q., Liu, Z., Wang, Y., and Lin, D. Distribution-Balanced Loss for Multi-Label Classification in Long-Tailed Datasets. ECCV, 2020.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P199",
+    "style": "",
+    "text": "[27] Ridnik, T., et al. Asymmetric Loss for Multi-Label Classification. ICCV, 2021.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P200",
+    "style": "",
+    "text": "[28] He, K., Zhang, X., Ren, S., and Sun, J. Deep Residual Learning for Image Recognition. CVPR, 2016.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P201",
+    "style": "",
+    "text": "[29] Pennington, J., Socher, R., and Manning, C. D. GloVe: Global Vectors for Word Representation. EMNLP, 2014.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P202",
+    "style": "",
+    "text": "[30] Selvaraju, R. R., et al. Grad-CAM: Visual Explanations From Deep Networks via Gradient-Based Localization. ICCV, 2017.",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P203",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P204",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P205",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P206",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  },
+  {
+    "kind": "paragraph",
+    "id": "P207",
+    "style": "",
+    "text": "",
+    "math": 0,
+    "images": 0
+  }
+]
