@@ -34,7 +34,7 @@ eval_with_ema: True    # 是否用EMA模型验证、测试和选择best.pth
 # 负侧置信阈值用 1-threshold 换回概率空间；正阈值始终 >0.95、负阈值始终 <0.05，中间忽略。
 # cap：保留 labeled 先验 + 近期教师预测队列分位数，作为旧策略对照。
 # fixed：只使用以下固定正/负阈值，便于消融。三种模式均在每个类别独立选择。
-pseudo_threshold_mode: "sat"
+pseudo_threshold_mode: "cap"
 pseudo_pos_threshold: 0.95  # sat 统计初值（输出始终 >0.95）；cap 下界；fixed 阈值
 pseudo_pos_threshold_by_class: {}  # sat 逐类初值；cap/fixed 逐类边界，例如 {person: 0.85}
 pseudo_neg_threshold: 0.05  # sat 统计初值（输出始终 <0.05）；cap 上界；fixed 阈值

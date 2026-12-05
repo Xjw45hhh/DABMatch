@@ -80,7 +80,7 @@ def add_argument(parser):
 
     # model
     parser.add_argument("--backbone", type=str, default="resnet50")
-    parser.add_argument("--variant", type=str, default="gcn", choices=["gcn", "gap", "gmp"])
+    parser.add_argument("--variant", type=str, default="gcn", choices=["gcn", "gap", "gmp", "gcn_identity"])
     parser.add_argument("--pretrained", type=str2bool, default=True)
     parser.add_argument("--gcn_t", type=float, default=0.4)
     parser.add_argument("--gcn_hidden", type=int, default=1024)

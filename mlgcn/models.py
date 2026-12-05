@@ -9,7 +9,8 @@ Source / reference:
 Provided components
 -------------------
   * GCNResnet   — the graph-based classifier (ML-GCN) applied on top of a ResNet backbone.
-  * build_model — factory that builds any of: 'gcn' (ML-GCN), 'gap' (plain ResNet+GMP) or 'gmp' (plain ResNet+GMP).
+  * GCNResnetIdentity — the same classifier with identity adjacency (no cross-label propagation).
+  * build_model — factory for 'gcn', 'gcn_identity', 'gap' and 'gmp'.
                   'gap' / 'gmp' serve as ablation baselines (no label-correlation graph + no GCN head).
 
 Key design notes
@@ -314,24 +315,74 @@ class GCNResnet(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Plain baselines (for ablations): same backbone + GMP/GAP, linear classifier.
+# Identity-graph ablation: retain both GCN layers and learnable label embeddings.
+# ---------------------------------------------------------------------------
+class GCNResnetIdentity(GCNResnet):
+    """ML-GCN with A = adj = I, preserving all trainable model components.
+
+    The supplied label graph is deliberately ignored, even if it is a path.
+    Only label-to-label propagation changes; the backbone, pooling, embeddings,
+    GCN weights, forward computation and optimizer groups are inherited.
+    """
+
+    def __init__(self, model, num_classes, in_channel=300, t=0.4,
+                 adj_file=None, inp=None, gcn_hidden=1024, feature_dim=2048,
+                 pooling="max", mean=None, std=None):
+        super().__init__(
+            model, num_classes, in_channel=in_channel, t=t,
+            adj_file=None, inp=inp, gcn_hidden=gcn_hidden,
+            feature_dim=feature_dim, pooling=pooling, mean=mean, std=std,
+        )
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
+                              missing_keys, unexpected_keys, error_msgs):
+        # Training/evaluation restore these buffers from checkpoints. Reject a
+        # correlated graph instead of silently undoing the identity ablation.
+        for name in ("A", "adj"):
+            value = state_dict.get(prefix + name)
+            if value is None:
+                continue  # Let PyTorch handle missing keys under its strict flag.
+            if (not isinstance(value, torch.Tensor)
+                    or value.shape != (self.num_classes, self.num_classes)
+                    or not torch.equal(value, torch.eye(
+                        self.num_classes, dtype=value.dtype, device=value.device))):
+                error_msgs.append(f"{prefix}{name} must be an identity matrix for gcn_identity")
+                return
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict,
+            missing_keys, unexpected_keys, error_msgs,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Plain baselines: same backbone + GMP/GAP, two-layer classification head.
 # ---------------------------------------------------------------------------
 class PlainResNet(nn.Module):
-    """Linear-head baseline: ResNet backbone -> GMP -> Linear, with optional bias flag.
-        Image -> ResNet -> Pooling -> Linear -> C
+    """ResNet -> pooling -> Linear -> LeakyReLU -> Linear -> class logits.
+
+    Both linear layers share the existing bias flag. The factory reuses
+    gcn_hidden as the head's hidden dimension for the classifier comparison.
     """
 
     def __init__(self, model, num_classes, pooling="max", bias=True,
-                 mean=None, std=None):
+                 mean=None, std=None, hidden_dim=1024):
         super(PlainResNet, self).__init__()
+        if isinstance(hidden_dim, bool) or not isinstance(hidden_dim, int) or hidden_dim < 1:
+            raise ValueError("hidden_dim must be a positive integer")
         self.features = nn.Sequential(
             model.conv1, model.bn1, model.relu, model.maxpool,
             model.layer1, model.layer2, model.layer3, model.layer4,
         )
         self.num_classes = num_classes
         self.pooling = GlobalMaxPool2d() if pooling == "max" else nn.AdaptiveAvgPool2d(1)
-        self.fc = nn.Linear(self._feat_dim(model), num_classes, bias=bias)
-        self.reset_parameters(layer=self.fc)
+        self.fc = nn.Sequential(
+            nn.Linear(self._feat_dim(model), hidden_dim, bias=bias),
+            nn.LeakyReLU(0.2),
+            nn.Linear(hidden_dim, num_classes, bias=bias),
+        )
+        for layer in self.fc:
+            if isinstance(layer, nn.Linear):
+                self.reset_parameters(layer=layer)
         self.image_normalization_mean = mean if mean is not None else [0.2318, 0.2274, 0.2761]
         self.image_normalization_std = std if std is not None else [0.2077, 0.2220, 0.2262]
 
@@ -395,8 +446,9 @@ def build_model(num_classes, backbone="resnet50", variant="gcn",
     """
     Build a model by ``variant``:
       * 'gcn' → ML-GCN (graph head, default)
-      * 'gap' → plain ResNet + global average pooling + Linear  (ablation baseline)
-      * 'gmp' → plain ResNet + global max pooling + Linear      (ablation baseline)
+      * 'gcn_identity' → identical ML-GCN with identity adjacency
+      * 'gap' → plain ResNet + global average pooling + two-layer head
+      * 'gmp' → plain ResNet + global max pooling + two-layer head
     """
     prefix = {"resnet18": 512, "resnet34": 512, "resnet50": 2048, "resnet101": 2048}
     feat_dim = prefix[backbone] if backbone in prefix else feature_dim
@@ -412,10 +464,16 @@ def build_model(num_classes, backbone="resnet50", variant="gcn",
                          in_channel=in_channel, t=t, adj_file=adj_file, inp=inp,
                          gcn_hidden=gcn_hidden, feature_dim=feat_dim,
                          pooling=pooling, mean=mean, std=std)
+    elif variant == "gcn_identity":
+        return GCNResnetIdentity(model, num_classes,
+                                in_channel=in_channel, t=t, adj_file=adj_file, inp=inp,
+                                gcn_hidden=gcn_hidden, feature_dim=feat_dim,
+                                pooling=pooling, mean=mean, std=std)
     elif variant in ("gap", "gmp"):
         return PlainResNet(model, num_classes,
                            pooling=("avg" if variant == "gap" else "max"),
-                           bias=(variant == "gap"), mean=mean, std=std)
+                           bias=(variant == "gap"), mean=mean, std=std,
+                           hidden_dim=gcn_hidden)
     else:
         raise ValueError(f"Unknown variant '{variant}'.")
 
