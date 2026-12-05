@@ -1,6 +1,15 @@
 # -*- coding: utf-8 -*-
 """Positive/negative selection for semi-supervised multi-label training.
 
+The default SAT mode applies FreeMatch independently to p and 1-p. Each side
+maintains an EMA global confidence and an EMA class-probability vector:
+    confidence_threshold[c] = time_p * p_model[c] / max(p_model)
+The negative confidence threshold is converted back to p-space with 1-threshold.
+Both confidence thresholds stay strictly above 0.95, so in p-space the positive
+threshold is >0.95 and the negative threshold is <0.05.
+Reference: https://github.com/microsoft/Semi-supervised-learning/blob/main/
+semilearn/algorithms/freematch/utils.py
+
 The CAP-inspired mode uses labeled class frequencies and score quantiles:
     tau_pos[c] = max(pos_floor[c], Q_c(1 - eta_pos[c] * prior[c]))
     tau_neg[c] = min(neg_ceiling[c], Q_c(eta_neg[c] * (1 - prior[c])))
@@ -21,27 +30,37 @@ import torch
 class DualThresholdSelector:
     """Maintain two thresholds per class without accessing hidden labels.
 
-    ``positive_prior`` is the fraction of labeled *images* positive for each
-    class, not a frequency normalized across classes. ``fixed`` mode requires
-    no prior and is useful for an ablation of the distribution-aware thresholds.
+    SAT uses ``positive_threshold`` / ``negative_threshold`` (including class
+    overrides) to initialize its EMA statistics. Output thresholds always obey
+    the strict positive >0.95 / negative <0.05 bounds, including before updates.
+    Its EMA momentum is ``ema_p``; the global statistic is the batch mean of each side's
+    maximum confidence, or its ``thresh_q`` quantile when ``use_quantile`` is set.
+    SAT does not use labeled priors, score queues or nonzero fraction magnitudes.
+    In CAP, ``positive_prior`` is the fraction of labeled *images* positive for
+    each class, not a frequency normalized across classes. ``fixed`` needs no prior.
     ``positive_threshold_by_class`` overrides the positive bound by class ID.
     ``positive_fraction_by_class`` overrides the positive fraction by class ID.
     ``negative_threshold_by_class`` overrides the negative bound by class ID.
     ``negative_fraction_by_class`` overrides the negative fraction by class ID.
-    A zero fraction disables that sign for its class in either mode.
+    A zero fraction disables that sign for its class in every mode.
     """
 
-    def __init__(self, num_classes, mode="fixed", positive_threshold=0.95,
+    def __init__(self, num_classes, mode="sat", positive_threshold=0.95,
                  negative_threshold=0.05, positive_fraction=0.5,
                  negative_fraction=0.5, positive_prior=None, queue_size=2048,
                  device="cpu", positive_threshold_by_class=None,
                  positive_fraction_by_class=None,
                  negative_threshold_by_class=None,
-                 negative_fraction_by_class=None):
+                 negative_fraction_by_class=None, ema_p=0.999,
+                 use_quantile=False, thresh_q=0.8):
         if not isinstance(num_classes, int) or num_classes < 1:
             raise ValueError("num_classes must be a positive integer")
-        if mode not in ("cap", "fixed"):
-            raise ValueError("pseudo_threshold_mode must be 'cap' or 'fixed'")
+        if mode not in ("sat", "cap", "fixed"):
+            raise ValueError("pseudo_threshold_mode must be 'sat', 'cap' or 'fixed'")
+        if not math.isfinite(ema_p) or not 0.0 <= ema_p < 1.0:
+            raise ValueError("SAT ema_p must be in [0, 1)")
+        if not math.isfinite(thresh_q) or not 0.0 <= thresh_q <= 1.0:
+            raise ValueError("SAT thresh_q must be in [0, 1]")
         if not (0.0 <= negative_threshold < 0.5 < positive_threshold <= 1.0):
             raise ValueError("thresholds must satisfy 0 <= negative < 0.5 < positive <= 1")
         if not (0.0 <= positive_fraction <= 1.0 and 0.0 <= negative_fraction <= 1.0):
@@ -51,6 +70,9 @@ class DualThresholdSelector:
 
         self.num_classes = num_classes
         self.mode = mode
+        self.ema_p = float(ema_p)
+        self.use_quantile = bool(use_quantile)
+        self.thresh_q = float(thresh_q)
         self.positive_threshold = float(positive_threshold)
         self.negative_threshold = float(negative_threshold)
         self.positive_fraction = float(positive_fraction)
@@ -109,7 +131,7 @@ class DualThresholdSelector:
         if mode == "cap" and self.positive_prior is None:
             raise ValueError("CAP thresholds require class frequencies from the labeled subset")
         self.probs_queue = torch.empty((0, num_classes), device=self.device, dtype=torch.float32)
-        self.num_updates = 0
+        self.reset()
 
     def _normalize_class_overrides(self, overrides, name, default, *, fraction=False,
                                    negative=False):
@@ -138,9 +160,15 @@ class DualThresholdSelector:
         return normalized
 
     def reset(self):
-        """Discard old score history, retaining configured labeled priors."""
+        """Discard history and restore the configured initial thresholds."""
         self.probs_queue = self.probs_queue[:0].clone()
         self.num_updates = 0
+        if self.mode == "sat":
+            self.time_p_pos = self._positive_bounds.max().clone()
+            self.time_p_neg = (1.0 - self._negative_bounds).max().clone()
+            # Uniform 0.5 by default; class overrides change only initialization.
+            self.p_model_pos = 0.5 * self._positive_bounds / self.time_p_pos
+            self.p_model_neg = 0.5 * (1.0 - self._negative_bounds) / self.time_p_neg
 
     def _probabilities(self, probabilities):
         probabilities = probabilities.detach().to(device=self.device, dtype=torch.float32)
@@ -154,11 +182,22 @@ class DualThresholdSelector:
 
     @torch.no_grad()
     def update(self, probabilities):
-        """Keep the most recent weak-view teacher scores, bounded in memory."""
+        """Update each side's SAT statistics, or CAP's bounded score queue."""
         probabilities = self._probabilities(probabilities)
         if probabilities.shape[0] == 0 or self.mode == "fixed":
             return
-        self.probs_queue = torch.cat((self.probs_queue, probabilities), dim=0)[-self.queue_size:].clone()
+        if self.mode == "sat":
+            for confidence, time_p, p_model in (
+                (probabilities, self.time_p_pos, self.p_model_pos),
+                (1.0 - probabilities, self.time_p_neg, self.p_model_neg),
+            ):
+                max_confidence = confidence.max(dim=1).values
+                statistic = (torch.quantile(max_confidence, self.thresh_q)
+                             if self.use_quantile else max_confidence.mean())
+                time_p.lerp_(statistic, 1.0 - self.ema_p)
+                p_model.lerp_(confidence.mean(dim=0), 1.0 - self.ema_p)
+        else:
+            self.probs_queue = torch.cat((self.probs_queue, probabilities), dim=0)[-self.queue_size:].clone()
         self.num_updates += 1
 
     def _quantile(self, quantiles):
@@ -177,7 +216,16 @@ class DualThresholdSelector:
         """Return ``(positive, negative)`` threshold vectors, both [C]."""
         positive = self._positive_bounds.clone()
         negative = self._negative_bounds.clone()
-        if self.mode == "cap" and self.probs_queue.shape[0]:
+        if self.mode == "sat":
+            # Keep strict bounds after float32 rounding, including at initialization.
+            min_confidence = 0.95 + torch.finfo(torch.float32).eps
+            positive = self.time_p_pos * (
+                self.p_model_pos / self.p_model_pos.max().clamp_min(1e-12))
+            negative_confidence = self.time_p_neg * (
+                self.p_model_neg / self.p_model_neg.max().clamp_min(1e-12))
+            positive = positive.clamp(min=min_confidence, max=1.0)
+            negative = 1.0 - negative_confidence.clamp(min=min_confidence, max=1.0)
+        elif self.mode == "cap" and self.probs_queue.shape[0]:
             positive_q = 1.0 - self._positive_fractions * self.positive_prior
             negative_q = self._negative_fractions * (1.0 - self.positive_prior)
             positive = torch.maximum(positive, self._quantile(positive_q))
@@ -197,8 +245,8 @@ class DualThresholdSelector:
         return pos_mask, neg_mask
 
     def state_dict(self):
-        return {
-            "version": 4, "mode": self.mode, "num_classes": self.num_classes,
+        state = {
+            "version": 5, "mode": self.mode, "num_classes": self.num_classes,
             "positive_threshold": self.positive_threshold,
             "positive_threshold_by_class": self._positive_threshold_by_class.copy(),
             "negative_threshold": self.negative_threshold,
@@ -214,12 +262,20 @@ class DualThresholdSelector:
             "probs_queue": self.probs_queue.detach().cpu().clone(),
             "num_updates": self.num_updates,
         }
+        if self.mode == "sat":
+            state["sat"] = {
+                "ema_p": self.ema_p, "use_quantile": self.use_quantile,
+                "thresh_q": self.thresh_q,
+                **{key: getattr(self, key).detach().cpu().clone() for key in
+                   ("time_p_pos", "time_p_neg", "p_model_pos", "p_model_neg")},
+            }
+        return state
 
     def load_state_dict(self, state):
         """Resume only with matching selection settings and labeled frequencies."""
         current = self.state_dict()
         version = state.get("version")
-        if version not in (1, 2, 3, current["version"]):
+        if version not in (1, 2, 3, 4, current["version"]):
             raise ValueError("pseudo-label selector checkpoint mismatch: version")
         for key in ("mode", "num_classes", "queue_size"):
             if state.get(key) != current[key]:
@@ -259,5 +315,23 @@ class DualThresholdSelector:
         num_updates = state.get("num_updates", 0)
         if not isinstance(num_updates, int) or num_updates < 0:
             raise ValueError("invalid pseudo-label queue update count")
+        sat_statistics = {}
+        if self.mode == "sat":
+            sat = state.get("sat")
+            if version != 5 or not isinstance(sat, Mapping):
+                raise ValueError("SAT checkpoint requires positive/negative EMA statistics")
+            for key in ("ema_p", "use_quantile", "thresh_q"):
+                if key not in sat or sat[key] != getattr(self, key):
+                    raise ValueError(f"pseudo-label selector checkpoint mismatch: SAT {key}")
+            for key in ("time_p_pos", "time_p_neg", "p_model_pos", "p_model_neg"):
+                if key not in sat:
+                    raise ValueError(f"SAT checkpoint missing {key}")
+                value = torch.as_tensor(sat[key], device=self.device, dtype=torch.float32)
+                if (value.shape != getattr(self, key).shape or not torch.isfinite(value).all()
+                        or ((value < 0) | (value > 1)).any()):
+                    raise ValueError(f"invalid SAT checkpoint statistic: {key}")
+                sat_statistics[key] = value.detach().clone()
+        for key, value in sat_statistics.items():
+            setattr(self, key, value)
         self.probs_queue = queue.clone()
         self.num_updates = num_updates

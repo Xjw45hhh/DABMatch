@@ -66,3 +66,4 @@ result_model/
 results_table.csv
 metrics_*.csv
 *.png.tmp
+.tmp

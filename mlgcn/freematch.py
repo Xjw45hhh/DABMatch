@@ -11,8 +11,9 @@ References:
 What FreeMatch does and how it is adapted for multi-label
 ----------------------------------------------------------
   1. Two thresholds per class select positive and negative pseudo-labels separately.
-     The interval between the thresholds is ignored. Training uses CAP-inspired
-     labeled-frequency quantiles, estimated from a bounded recent-score queue.
+     The interval between the thresholds is ignored. By default, FreeMatch SAT
+     updates independent positive (p) and negative (1-p) confidence statistics.
+     CAP-inspired queue quantiles and fixed thresholds remain optional controls.
   2. Pseudo-labels are generated on a weakly-augmented unlabeled view (via an EMA teacher by
      default) and enforced on a strongly-augmented view with a masked consistency loss.
   3. An entropy regularizer (confidence + fairness terms) sharpens model prediction and prevents
@@ -91,7 +92,7 @@ class FreeMatchMultiLabel:
 
     def __init__(self, model, num_classes, criterion, consistency_criterion, loss_type="asl",
                  T=0.5, hard_label=False, ema_p=0.999, ema_m=0.999, use_ema_teacher=True,
-                 use_quantile=True, clip_thresh=True, time_p_init=0.3,
+                 use_quantile=False, clip_thresh=True, time_p_init=0.3,
                  lambda_u=1.0, lambda_e=0.02, use_class_balancing=True,
                  asl_warmup_ratio=0.03, label_counts=None, cb_beta=0.999,
                  thresh_q=0.7, thresh_mod_min=0.15, thresh_lo=0.15, thresh_hi=0.85,
@@ -99,7 +100,7 @@ class FreeMatchMultiLabel:
                  conf_pow=2.0, unsup_class_balance=True,
                  fairness_weight=0.15, fairness_class_weight_max=20.0,
                  device="cuda", use_amp=False, logger=print,
-                 pseudo_threshold_mode="fixed", pseudo_pos_threshold=0.95,
+                 pseudo_threshold_mode="sat", pseudo_pos_threshold=0.95,
                  pseudo_neg_threshold=0.05, pseudo_pos_fraction=0.5,
                  pseudo_neg_fraction=0.5, pseudo_queue_size=2048, labeled_size=None,
                  pseudo_pos_threshold_by_class=None, pseudo_pos_fraction_by_class=None,
@@ -134,8 +135,8 @@ class FreeMatchMultiLabel:
         self.use_quantile = use_quantile
         self.clip_thresh = clip_thresh
 
-        # Legacy FreeMatch statistics remain for entropy regularization and old
-        # checkpoints. They no longer decide which pseudo-label entries are used.
+        # Fairness/legacy statistics stay separate from the selector's two SAT
+        # histories, so changing selection does not change the entropy formula.
         self.thresh_q = thresh_q  # quantile of unlabeled probs used to update time_p
         self.thresh_mod_min = thresh_mod_min
         self.thresh_lo = thresh_lo
@@ -204,6 +205,7 @@ class FreeMatchMultiLabel:
             positive_fraction_by_class=pseudo_pos_fraction_by_class,
             negative_threshold_by_class=pseudo_neg_threshold_by_class,
             negative_fraction_by_class=pseudo_neg_fraction_by_class,
+            ema_p=ema_p, use_quantile=use_quantile, thresh_q=thresh_q,
         )
 
     # ------------------------------------------------------------------ utils
@@ -239,7 +241,7 @@ class FreeMatchMultiLabel:
 
     @torch.no_grad()
     def _update_threshold(self, probs_ulb):
-        """Update the dual-threshold score queue and legacy entropy statistics."""
+        """Update selector statistics and the unchanged entropy/legacy statistics."""
         self.pseudo_selector.update(probs_ulb)
         max_probs = probs_ulb.max(dim=-1)[0]
         if self.use_quantile:
@@ -594,6 +596,8 @@ class FreeMatchMultiLabel:
         if "pseudo_selector" in sd:
             self.pseudo_selector.load_state_dict(sd["pseudo_selector"])
         else:
+            if self.pseudo_selector.mode == "sat":
+                raise ValueError("Cannot resume SAT without positive/negative selector EMA history")
             self.pseudo_selector.reset()
             self.log("[train] legacy checkpoint has no dual-threshold history; initializing a fresh selector")
         self.model.load_state_dict(sd["model"])

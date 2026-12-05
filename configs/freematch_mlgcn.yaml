@@ -30,32 +30,33 @@ use_ema_teacher: True  # 是否用EMA模型生成无标签伪标签
 eval_with_ema: True    # 是否用EMA模型验证、测试和选择best.pth
 
 # ---- 多标签双阈值选择：p >= 正阈值为正，p <= 负阈值为负，中间忽略 ----
-# cap：受 CAP 的类别先验感知方法启发；以 labeled 子集的正/负先验确定每类选择预算，
-# 再从有界的近期教师预测队列计算每类精确分位数。另加置信边界，避免低质量伪标签通过。
-# fixed：只使用以下固定正/负阈值，便于消融。两种模式均在每个类别独立选择。
-pseudo_threshold_mode: "cap"
-pseudo_pos_threshold: 0.95  # cap 正阈值下界；fixed 正阈值
-pseudo_pos_threshold_by_class: {}  # 按类别覆盖正阈值下界或固定正阈值{"person": 0.85}
-pseudo_neg_threshold: 0.05  # cap 负阈值上界；fixed 负阈值
-pseudo_neg_threshold_by_class: {}  # 按类别覆盖负阈值上界或固定负阈值，例如 {person: 0.000001}
-pseudo_pos_fraction: 0.5    # cap 正类预算 = 该类 labeled 正先验 × 此比例
-pseudo_pos_fraction_by_class: {}  # 按类别覆盖正类比例，例如 {door: 0.75}
-pseudo_neg_fraction: 0.5    # cap 负类预算 = 该类 labeled 负先验 × 此比例
-pseudo_neg_fraction_by_class: {}  # 按类别覆盖负类比例，例如 {container: 0.25, person: 0.25, "rescue equipment": 0.25}；0 关闭该类负侧
-pseudo_queue_size: 2048    # 保存最近 2048 个无标签教师预测，用于精确分位数
+# sat：对 p 和 1-p 分别做 FreeMatch SAT：全局置信度 EMA × 逐类概率 EMA / 类间最大值。
+# 负侧置信阈值用 1-threshold 换回概率空间；正阈值始终 >0.95、负阈值始终 <0.05，中间忽略。
+# cap：保留 labeled 先验 + 近期教师预测队列分位数，作为旧策略对照。
+# fixed：只使用以下固定正/负阈值，便于消融。三种模式均在每个类别独立选择。
+pseudo_threshold_mode: "sat"
+pseudo_pos_threshold: 0.95  # sat 统计初值（输出始终 >0.95）；cap 下界；fixed 阈值
+pseudo_pos_threshold_by_class: {}  # sat 逐类初值；cap/fixed 逐类边界，例如 {person: 0.85}
+pseudo_neg_threshold: 0.05  # sat 统计初值（输出始终 <0.05）；cap 上界；fixed 阈值
+pseudo_neg_threshold_by_class: {}  # sat 逐类初值；cap/fixed 逐类边界
+pseudo_pos_fraction: 0.5    # cap 正类预算系数；sat 仅 0 表示关闭正侧，正值大小不影响 SAT
+pseudo_pos_fraction_by_class: {}  # cap 逐类预算；sat 逐类正侧开关（0 关闭，正值启用）
+pseudo_neg_fraction: 0.5    # cap 负类预算系数；sat 仅 0 表示关闭负侧，正值大小不影响 SAT
+pseudo_neg_fraction_by_class: {}  # cap 逐类预算；sat 逐类负侧开关（0 关闭，正值启用）
+pseudo_queue_size: 2048    # 仅 cap 使用；sat 不使用预测队列或 labeled 先验
 
 # ---- 一致性目标/软权重与公平性正则 ----
 hard_label: False
 T: 0.5
-ema_p: 0.999              # 概率统计/公平性状态的 EMA 动量
+ema_p: 0.999              # SAT 正负两套统计及原有公平性状态的 EMA 动量
 conf_pow: 2.0             # 一致性置信度软权重指数，正负伪标签均使用各自置信度
 unsup_class_balance: False # 伪标签的尾部感知重加权
 fairness_weight: 0.15     # 熵正则公平项权重
 fairness_class_weight_max: 20.0
 
-# 以下单阈值参数仅为兼容旧命令/配置保留，不参与新的双阈值选择。
+# SAT 复用 use_quantile/thresh_q；其余旧单阈值参数不参与双阈值选择。
 time_p_init: 0.3
-use_quantile: True
+use_quantile: False  # 原 SAT：各侧逐图最大置信度的均值；True 则使用 thresh_q 分位数
 thresh_q: 0.75
 thresh_mod_min: 0.15
 thresh_lo: 0.15

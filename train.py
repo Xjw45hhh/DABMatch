@@ -131,32 +131,32 @@ def add_argument(parser):
     parser.add_argument("--rare_class_quantile", type=float, default=0.25)
 
     # Multi-label pseudo-label selection: independently select confident positives/negatives.
-    parser.add_argument("--pseudo_threshold_mode", type=str, default="cap", choices=["cap", "fixed"],
-                        help="CAP-inspired class-prior quantiles or fixed positive/negative thresholds")
+    parser.add_argument("--pseudo_threshold_mode", type=str, default="sat", choices=["sat", "cap", "fixed"],
+                        help="two-sided FreeMatch SAT (default), CAP quantiles, or fixed thresholds")
     parser.add_argument("--pseudo_pos_threshold", type=float, default=0.95,
-                        help="CAP positive-confidence floor, or fixed positive threshold")
+                        help="SAT positive initialization, CAP confidence floor, or fixed threshold")
     parser.add_argument("--pseudo_pos_threshold_by_class", type=str, default=None,
                         help='JSON object overriding the positive threshold by class name or id, e.g. {"person":0.85}')
     parser.add_argument("--pseudo_neg_threshold", type=float, default=0.05,
-                        help="CAP negative-confidence ceiling, or fixed negative threshold")
+                        help="SAT negative initialization, CAP confidence ceiling, or fixed threshold")
     parser.add_argument("--pseudo_neg_threshold_by_class", type=str, default=None,
                         help='JSON object overriding the negative threshold by class name or id, e.g. {"person":0.01}')
     parser.add_argument("--pseudo_pos_fraction", type=float, default=0.5,
-                        help="CAP positive selection budget as a fraction of the labeled class prior")
+                        help="CAP positive budget; in SAT only zero disables the positive side")
     parser.add_argument("--pseudo_pos_fraction_by_class", type=str, default=None,
                         help='JSON object overriding the positive fraction by class name or id, e.g. {"door":0.75}')
     parser.add_argument("--pseudo_neg_fraction", type=float, default=0.5,
-                        help="CAP negative selection budget as a fraction of the labeled negative prior")
+                        help="CAP negative budget; in SAT only zero disables the negative side")
     parser.add_argument("--pseudo_neg_fraction_by_class", type=str, default=None,
                         help='JSON object overriding the negative fraction by class name or id, e.g. {"person":0.25}')
     parser.add_argument("--pseudo_queue_size", type=int, default=2048,
                         help="maximum recent teacher predictions for exact per-class CAP quantiles")
 
-    # Legacy single-threshold options: accepted for old configs, unused by the dual selector.
+    # SAT reuses thresh_q when use_quantile is enabled; other old bounds stay legacy.
     parser.add_argument("--time_p_init", type=float, default=0.3,
                         help="legacy single-threshold initialization; unused by the dual selector")
     parser.add_argument("--thresh_q", type=float, default=0.7,
-                        help="legacy single-threshold quantile; unused by the dual selector")
+                        help="SAT quantile of each side's per-image maximum confidence")
     parser.add_argument("--thresh_mod_min", type=float, default=0.15,
                         help="legacy single-threshold modulation; unused by the dual selector")
     parser.add_argument("--thresh_lo", type=float, default=0.15,
@@ -187,8 +187,8 @@ def add_argument(parser):
     parser.add_argument("--use_ema_teacher", type=str2bool, default=True)
     parser.add_argument("--eval_with_ema", type=str2bool, default=True,
                         help="evaluate/select checkpoints with EMA weights instead of student weights")
-    parser.add_argument("--use_quantile", type=str2bool, default=True,
-                        help="legacy single-threshold option; unused by the dual selector")
+    parser.add_argument("--use_quantile", type=str2bool, default=False,
+                        help="SAT global EMA uses thresh_q quantile instead of mean maximum confidence")
     parser.add_argument("--clip_thresh", type=str2bool, default=True,
                         help="legacy single-threshold option; unused by the dual selector")
     parser.add_argument("--lambda_u", type=float, default=1.0)
@@ -819,12 +819,19 @@ def train(args):
                 f"topk={args.sup_hard_neg_topk} min_prob={args.sup_hard_neg_min_prob} "
                 "(true negatives only; original denominator)"
             )
-        print(
-            f"[pseudo] mode={args.pseudo_threshold_mode} "
-            f"pos_fraction={args.pseudo_pos_fraction} neg_fraction={args.pseudo_neg_fraction} "
-            f"pos_confidence={args.pseudo_pos_threshold} neg_confidence={args.pseudo_neg_threshold} "
-            f"queue_size={args.pseudo_queue_size}"
-        )
+        if args.pseudo_threshold_mode == "sat":
+            print(
+                f"[pseudo] mode=sat ema_p={args.ema_p} use_quantile={args.use_quantile} "
+                f"thresh_q={args.thresh_q} pos_init={args.pseudo_pos_threshold} "
+                f"neg_init={args.pseudo_neg_threshold} (fractions only enable/disable sides)"
+            )
+        else:
+            print(
+                f"[pseudo] mode={args.pseudo_threshold_mode} "
+                f"pos_fraction={args.pseudo_pos_fraction} neg_fraction={args.pseudo_neg_fraction} "
+                f"pos_confidence={args.pseudo_pos_threshold} neg_confidence={args.pseudo_neg_threshold} "
+                f"queue_size={args.pseudo_queue_size}"
+            )
         for name, overrides in (("pos_confidence", positive_threshold_by_class),
                                 ("pos_fraction", positive_fraction_by_class),
                                 ("neg_confidence", negative_threshold_by_class),
