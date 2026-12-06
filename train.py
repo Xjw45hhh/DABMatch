@@ -80,7 +80,7 @@ def add_argument(parser):
 
     # model
     parser.add_argument("--backbone", type=str, default="resnet50")
-    parser.add_argument("--variant", type=str, default="gcn", choices=["gcn", "gap", "gmp", "gcn_identity"])
+    parser.add_argument("--variant", type=str, default="gcn", choices=["gcn", "gap", "gmp"])
     parser.add_argument("--pretrained", type=str2bool, default=True)
     parser.add_argument("--gcn_t", type=float, default=0.4)
     parser.add_argument("--gcn_hidden", type=int, default=1024)
@@ -254,6 +254,8 @@ def make_args(config_path=None, overrides=None):
     add_argument(parser)
     args = parser.parse_args([])
     _apply_config(args, config_path, overrides)
+    if args.variant not in ("gcn", "gap", "gmp"):
+        raise ValueError(f"Unsupported variant: {args.variant!r}; choose gcn, gap or gmp")
     # resolve adj / inp defaults
     if args.inp_file is None:
         args.inp_file = os.path.join(args.data_dir, "custom_glove_word2vec.pkl")
@@ -285,6 +287,8 @@ def get_args():
                     except ValueError:
                         setattr(args, k, v)
     args = parser.parse_args(namespace=args)  # CLI on top of everything
+    if args.variant not in ("gcn", "gap", "gmp"):
+        parser.error(f"unsupported variant: {args.variant!r}; choose gcn, gap or gmp")
     # resolve adj / inp defaults
     if args.inp_file is None:
         args.inp_file = os.path.join(args.data_dir, "custom_glove_word2vec.pkl")

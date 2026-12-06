@@ -10,7 +10,7 @@ labeled_ratio: 0.2
 split_mode: "by_prefix"
 
 backbone: "resnet101"
-variant: "gcn"
+variant: "gcn"  # 可选：gcn（ML-GCN）、gap/gmp（两层普通分类头）
 pretrained: True
 gcn_t: 0.3
 

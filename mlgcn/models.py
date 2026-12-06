@@ -9,8 +9,7 @@ Source / reference:
 Provided components
 -------------------
   * GCNResnet   — the graph-based classifier (ML-GCN) applied on top of a ResNet backbone.
-  * GCNResnetIdentity — the same classifier with identity adjacency (no cross-label propagation).
-  * build_model — factory for 'gcn', 'gcn_identity', 'gap' and 'gmp'.
+  * build_model — factory for 'gcn', 'gap' and 'gmp'.
                   'gap' / 'gmp' serve as ablation baselines (no label-correlation graph + no GCN head).
 
 Key design notes
@@ -315,46 +314,6 @@ class GCNResnet(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Identity-graph ablation: retain both GCN layers and learnable label embeddings.
-# ---------------------------------------------------------------------------
-class GCNResnetIdentity(GCNResnet):
-    """ML-GCN with A = adj = I, preserving all trainable model components.
-
-    The supplied label graph is deliberately ignored, even if it is a path.
-    Only label-to-label propagation changes; the backbone, pooling, embeddings,
-    GCN weights, forward computation and optimizer groups are inherited.
-    """
-
-    def __init__(self, model, num_classes, in_channel=300, t=0.4,
-                 adj_file=None, inp=None, gcn_hidden=1024, feature_dim=2048,
-                 pooling="max", mean=None, std=None):
-        super().__init__(
-            model, num_classes, in_channel=in_channel, t=t,
-            adj_file=None, inp=inp, gcn_hidden=gcn_hidden,
-            feature_dim=feature_dim, pooling=pooling, mean=mean, std=std,
-        )
-
-    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
-                              missing_keys, unexpected_keys, error_msgs):
-        # Training/evaluation restore these buffers from checkpoints. Reject a
-        # correlated graph instead of silently undoing the identity ablation.
-        for name in ("A", "adj"):
-            value = state_dict.get(prefix + name)
-            if value is None:
-                continue  # Let PyTorch handle missing keys under its strict flag.
-            if (not isinstance(value, torch.Tensor)
-                    or value.shape != (self.num_classes, self.num_classes)
-                    or not torch.equal(value, torch.eye(
-                        self.num_classes, dtype=value.dtype, device=value.device))):
-                error_msgs.append(f"{prefix}{name} must be an identity matrix for gcn_identity")
-                return
-        super()._load_from_state_dict(
-            state_dict, prefix, local_metadata, strict,
-            missing_keys, unexpected_keys, error_msgs,
-        )
-
-
-# ---------------------------------------------------------------------------
 # Plain baselines: same backbone + GMP/GAP, two-layer classification head.
 # ---------------------------------------------------------------------------
 class PlainResNet(nn.Module):
@@ -446,7 +405,6 @@ def build_model(num_classes, backbone="resnet50", variant="gcn",
     """
     Build a model by ``variant``:
       * 'gcn' → ML-GCN (graph head, default)
-      * 'gcn_identity' → identical ML-GCN with identity adjacency
       * 'gap' → plain ResNet + global average pooling + two-layer head
       * 'gmp' → plain ResNet + global max pooling + two-layer head
     """
@@ -464,11 +422,6 @@ def build_model(num_classes, backbone="resnet50", variant="gcn",
                          in_channel=in_channel, t=t, adj_file=adj_file, inp=inp,
                          gcn_hidden=gcn_hidden, feature_dim=feat_dim,
                          pooling=pooling, mean=mean, std=std)
-    elif variant == "gcn_identity":
-        return GCNResnetIdentity(model, num_classes,
-                                in_channel=in_channel, t=t, adj_file=adj_file, inp=inp,
-                                gcn_hidden=gcn_hidden, feature_dim=feat_dim,
-                                pooling=pooling, mean=mean, std=std)
     elif variant in ("gap", "gmp"):
         return PlainResNet(model, num_classes,
                            pooling=("avg" if variant == "gap" else "max"),
