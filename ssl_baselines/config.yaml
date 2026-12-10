@@ -1,0 +1,61 @@
+# All shared model/data/optimizer settings inherit the current multi-label run.
+base_config: configs/freematch_mlgcn.yaml
+output_root: ssl_baselines/outputs
+shared_overrides:
+  oversample: false
+  sup_pos_loss_multiplier_by_class: {}
+  sup_hard_neg_loss_multiplier_by_class: {}
+  pseudo_pos_threshold_by_class: {}
+  pseudo_neg_threshold_by_class: {}
+  pseudo_pos_fraction_by_class: {}
+  pseudo_neg_fraction_by_class: {}
+  conf_pow: 0.0
+  unsup_class_balance: false
+  eval_with_ema: true
+  hard_label: true
+methods:
+  fixmatch:
+    threshold: 0.95
+  cap:
+    warmup_ratio: 0.3
+    unsup_loss: bce
+    reduction: mean
+  dicap:
+    calibration_fraction: 0.2
+    phase_ratios: [0.2, 0.4666666666666667, 0.3333333333333333]
+    num_bins: 20
+    temperature: 0.1
+    warmup_contrastive_weight: 0.1
+    main_contrastive_weight: 1.0
+  d2l_mat:
+    warmup_ratio: 0.3
+    beta: 0.5
+    grid_step: 0.01
+    grid_perside: 2
+    patch_resize: true
+    unsup_loss: bce
+    reduction: mean
+  bbam:
+    warmup_ratio: 0.3
+    cos_norm: 20.0
+    cos_margin: 0.4
+    distribution_momentum: 0.9
+    negative_ratio: 5.0
+    negative_pool_size: 1000
+  pclp:
+    latent_dim: 32
+    hidden_dim: 512
+    warmup_ratio: 0.3333333333333333
+    encoder_coefficient: 0.001
+    consistency_coefficient: 0.1
+    discriminator_lr: 0.0001
+    generator_lr: 0.0001
+    prior_lr: 0.0001
+    adjacency_lr: 0.0001
+  mean_teacher:
+    rampup_ratio: 0.1
+  freematch:
+    momentum: 0.999
+    use_quantile: false
+    hard_label: true
+    fairness_weight: 0.01

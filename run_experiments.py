@@ -14,10 +14,12 @@ Usage
     python run_experiments.py --out_csv aug_results_summary.csv
 
     # only run a subset
-    python run_experiments.py --only A_sup_mlgcn_bce,C_ssl_mlgcn,H_weak_sup_bce --out_csv bce_results_summary.csv
+    python run_experiments.py --only A_sup_mlgcn_bce,,C_ssl_mlgcn,H_weak_sup_bce --out_csv bce_results_summary.csv
+    python run_experiments.py --only E_ssl_gap_bce,F_ssl_gmp_bce,G_ssl_gcn_identity
     python run_experiments.py --only B_sup_mlgcn_asl,D_ssl_mlgcn,H_weak_sup_asl,E_ssl_gap_asl,F_ssl_gmp_asl --out_csv grouped_results_summary.csv
     python run_experiments.py --only C_cap_container_pos025,C_cap_person085 --out_csv c_p_r_d_ablation.csv
     python run_experiments.py --only C_cap_baseline,C_cap_tail_control_joint
+    python run_experiments.py --only C_ablation_only_neg
 """
 
 import argparse
@@ -47,22 +49,39 @@ def build_matrix():
     M["A_sup_mlgcn_bce"] = ("Sup-only ML-GCN + BCE                    ", {
         "labeled_ratio": 1.0, "loss": "bce",
         "lambda_u": 0.0, "lambda_e": 0.0, "use_ema_teacher": False,
-        "save_name": "A_sup_mlgcn_grouped_bce",
+        "save_name": "A_sup_mlgcn_bce",
     })
 
     M["B_sup_mlgcn_asl"] = ("Sup-only ML-GCN + ASL                    ", {
         "labeled_ratio": 1.0, "loss": "asl",
         "lambda_u": 0.0, "lambda_e": 0.0, "use_ema_teacher": False,
-        "save_name": "B_sup_grouped_asl",
+        "save_name": "B_sup_mlgcn_asl",
     })
 
     M["C_ssl_mlgcn"] = ("SSL FreeMatch+ML-GCN, BCE loss           ", {
-        "save_name": "C_baseline_grouped_bce",
+        "save_name": "C_ssl_baseline_bce",
     })
 
-    M["C_ssl_tailed"] = ("SSL FreeMatch+ML-GCN, BCE loss           ", {
-        "oversample": True,
-        "save_name": "C_baseline_grouped_bce_oversample",
+    M["C_ablation_hard"] = (
+        "Current method: positive threshold, positives only", {
+        "hard_label": True,
+        "save_name": "C_ablation_hard",
+    })
+    M["C_ablation_no_conf"] = (
+        "Current method: positive threshold, positives only", {
+        "conf_pow": 0.0,
+        "save_name": "C_ablation_no_conf",
+    })
+    M["C_ablation_global"] = (
+        "Current method: positive threshold, positives only", {
+        "unsup_pos_neg_balance": False,
+        "save_name": "C_ablation_global",
+    })
+
+    M["C_ablation_only_neg"] = (
+        "Current method: positive threshold, positives only", {
+        "pseudo_pos_fraction": 0.0,
+        "save_name": "C_ablation_only_neg",
     })
 
     # New output names preserve the historical C_cap_* results. These are candidate
@@ -88,7 +107,7 @@ def build_matrix():
         settings["save_name"] = name
         M[name] = (description, settings)
 
-    add_reliability("C_cap_baseline_v1", "CAP + BCE reference; all per-class overrides cleared")
+    add_reliability("C_cap_baseline", "CAP + BCE reference; all per-class overrides cleared")
 
     # Container:
     add_reliability(
@@ -111,36 +130,31 @@ def build_matrix():
                     sup_pos_loss_multiplier_by_class={"rescue equipment": 2.0})
 
     add_reliability(
-        "C_cap_tail_control_joint_v1", "four tail control",
+        "C_cap_tail_control_joint", "four tail control",
         sup_hard_neg_loss_multiplier_by_class={"container": 1.5, "door": 1.5},
         sup_pos_loss_multiplier_by_class={"person": 2.0, "rescue equipment": 2.0},
     )
 
     M["D_ssl_mlgcn"] = ("SSL FreeMatch+ML-GCN, ASL loss (full)    ", {
         "loss": "asl",
-        "save_name": "D_baseline_grouped_asl",
+        "save_name": "D_ssl_baseline_asl",
     })
 
-    M["I_tail_sampler"] = ("Tail baseline: rare-class sampler             ", {
-        "oversample": True,
-        "save_name": "I_tail_sampler_asl",
-    })
-
-    M["H_weak_sup_asl"] = ("Weak-sup ML-GCN+ASL, only 20% labels     ", {
-        "labeled_ratio": 0.2, "lambda_u": 0.0, "lambda_e": 0.0,
-        "use_ema_teacher": False, "save_name": "H_weak_sup_mlgcn_grouped",
-    })
     M["H_weak_sup_bce"] = ("Weak-sup ML-GCN+ASL, only 20% labels     ", {
-        "loss": "bce", "labeled_ratio": 0.2, "lambda_u": 0.0, "lambda_e": 0.0,
-        "use_ema_teacher": False, "save_name": "H_weak_sup_grouped_bce",
+        "labeled_ratio": 0.2, "lambda_u": 0.0, "lambda_e": 0.0,
+        "use_ema_teacher": False, "save_name": "H_weak_sup_mlgcn_bce",
     })
 
-    M["E_ssl_gap_asl"] = ("Ablation: no graph (GAP) + ASL           ", {
-        "variant": "gap", "save_name": "E_ssl_gap_grouped",
+    M["E_ssl_gap_bce"] = ("Ablation: no graph (GAP) + BCE           ", {
+        "variant": "gap", "save_name": "E_ssl_gap_bce",
     })
-    M["F_ssl_gmp_asl"] = ("Ablation: no GCN head (GMP) + ASL        ", {
-        "variant": "gmp", "save_name": "F_ssl_gmp_grouped",
+    M["F_ssl_gmp_bce"] = ("Ablation: no GCN head (GMP) + BCE        ", {
+        "variant": "gmp", "save_name": "F_ssl_gmp_bce",
     })
+    M["G_ssl_gcn_identity"] = ("Ablation: GCN identity + BCE        ", {
+        "variant": "gcn_identity", "save_name": "G_ssl_gcn_identity",
+    })
+
     # SSL label-ratio sweep (full method)
     for ratio in (0.05, 0.1, 0.2, 0.5):
         key = f"G_ratio_{int(ratio * 100):02d}"

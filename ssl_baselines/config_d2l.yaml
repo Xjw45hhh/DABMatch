@@ -1,0 +1,30 @@
+# D2L-only low-memory configuration. Run with --methods d2l_mat.
+# Other methods keep using ssl_baselines/config.yaml.
+base_config: configs/freematch_mlgcn.yaml
+output_root: ssl_baselines/outputs_d2l_lowmem
+shared_overrides:
+  oversample: false
+  sup_pos_loss_multiplier_by_class: {}
+  sup_hard_neg_loss_multiplier_by_class: {}
+  pseudo_pos_threshold_by_class: {}
+  pseudo_neg_threshold_by_class: {}
+  pseudo_pos_fraction_by_class: {}
+  pseudo_neg_fraction_by_class: {}
+  conf_pow: 0.0
+  unsup_class_balance: false
+  eval_with_ema: true
+  hard_label: true
+  # Retain the inherited ResNet-101 backbone and 448 image size.
+  batch_size: 2
+  uratio: 1
+  eval_batch_size: 4
+  amp: true
+methods:
+  d2l_mat:
+    warmup_ratio: 0.3
+    beta: 0.5
+    grid_step: 0.01
+    grid_perside: 2
+    patch_resize: true
+    unsup_loss: bce
+    reduction: mean
