@@ -129,8 +129,7 @@ def parse_args(argv=None):
     parser.add_argument("--variant", choices=("gcn", "gap", "gmp"), default=None)
     parser.add_argument("--gcn-t", "--gcn_t", dest="gcn_t", type=float, default=None)
     parser.add_argument("--gcn-hidden", "--gcn_hidden", dest="gcn_hidden", type=int, default=None)
-    parser.add_argument("--embedding", choices=("glove", "clip", "random"), default=None)
-    parser.add_argument("--emb-model", "--emb_model", dest="emb_model", default=None)
+    parser.add_argument("--embedding", choices=("glove", "random"), default=None)
     parser.add_argument("--img-size", "--img_size", dest="img_size", type=int, default=None)
     parser.add_argument(
         "--labeled-ratio", "--labeled_ratio", dest="labeled_ratio", type=float, default=None

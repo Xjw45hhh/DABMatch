@@ -87,10 +87,8 @@ def add_argument(parser):
 
     # label-correlation graph & class-embedding source (ML-GCN head)
     parser.add_argument("--embedding", type=str, default="glove",
-                        choices=["glove", "clip", "random"],
+                        choices=["glove", "random"],
                         help="class-embedding source for the GCN head")
-    parser.add_argument("--emb_model", type=str, default="openai/clip-vit-base-patch32",
-                        help="HuggingFace CLIP model used when --embedding clip")
     parser.add_argument("--adj_smoothing", type=float, default=0.0,
                         help="non-negative smoothing for labeled-only label co-occurrence")
 
@@ -414,19 +412,15 @@ def build_transform(args, kind):
             transforms.RandomGrayscale(p=0.2),
             transforms.ToTensor(), norm,
         ])
-        # return transforms.Compose([
-        #     transforms.RandomResizedCrop(size=args.img_size, scale=(0.3, 1.0)),
-        #     transforms.RandomHorizontalFlip(0.5),
-        #     transforms.RandAugment(num_ops=3, magnitude=11),
-        #     transforms.ColorJitter(brightness=0.4, contrast=0.4, saturation=0.4, hue=0.1),
-        #     transforms.RandomGrayscale(p=0.2),
-        #     transforms.ToTensor(), norm,
-        # ])
+
     # val / test
     return transforms.Compose([resize, transforms.ToTensor(), norm])
 
-
 def build_loaders(args):
+    emb_kind = getattr(args, "embedding", "glove")
+    if emb_kind not in ("glove", "random"):
+        raise ValueError(f"Unsupported embedding={emb_kind!r}; choose 'glove' or 'random'.")
+
     weak_tf = build_transform(args, "weak")
     strong_tf = build_transform(args, "strong")
     val_tf = build_transform(args, "val")
@@ -481,14 +475,8 @@ def build_loaders(args):
 
     class_names = [train_lb.idx2cat[i] for i in range(train_lb.num_classes)]
 
-    # Choose the class-embedding source for the GCN head (GloVe default, or CLIP / random).
-    emb_kind = getattr(args, "embedding", "glove")
-    if emb_kind == "clip":
-        from mlgcn.models import load_clip_class_embeddings
-        inp = load_clip_class_embeddings(
-            class_names, model_name=getattr(args, "emb_model", "openai/clip-vit-base-patch32"))
-        print(f"[data] loaded CLIP class embeddings: {inp.shape}")
-    elif emb_kind == "random":
+    # Choose GloVe or random class embeddings for the GCN head.
+    if emb_kind == "random":
         inp = np.random.randn(train_lb.num_classes, 300).astype(np.float32)
         print(f"[data] random class embedding init: {inp.shape}")
     else:
@@ -552,9 +540,7 @@ def build_training_losses(args):
         consistency_criterion = build_loss("bce", reduction="none")
     else:
         raise ValueError(f"Unsupported loss: {args.loss}")
-
     return criterion, consistency_criterion
-
 
 def _resolve_adj_source(args, labeled_dataset, *, save_files=True):
     """Always rebuild from labeled data and save the graph in the dataset root."""
@@ -862,8 +848,7 @@ def train(args):
             it = algo.it
             if "best_metric" in sd:
                 best_metric = sd["best_metric"]
-            print(f"[train] resumed from {resume_path}" if resume_path != save_path + "/best.pth" else
-                  f"[train] resumed from {resume_path}")
+            print(f"[train] resumed from {resume_path}")
 
         if args.loss == "asl":
             print(

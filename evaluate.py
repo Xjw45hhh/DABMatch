@@ -47,8 +47,7 @@ def get_args():
     p.add_argument("--variant", type=str, default="gcn")
     p.add_argument("--pretrained", type=str2bool, default=False)  # evaluate: don't re-download
     p.add_argument("--gcn_t", type=float, default=0.4)
-    p.add_argument("--embedding", type=str, default="glove", choices=["glove", "clip", "random"])
-    p.add_argument("--emb_model", type=str, default="openai/clip-vit-base-patch32")
+    p.add_argument("--embedding", type=str, default="glove", choices=["glove", "random"])
     p.add_argument("--batch_size", type=int, default=16)
     p.add_argument("--num_workers", type=int, default=4)
     p.add_argument("--img_size", type=int, default=224)
@@ -79,12 +78,15 @@ def main():
     if saved_args:
         for k in (
             "num_classes", "backbone", "variant", "gcn_t", "img_size", "data_dir",
-            "embedding", "emb_model", "labeled_ratio", "split_mode", "seed",
+            "embedding", "labeled_ratio", "split_mode", "seed",
             "rare_class_ids", "rare_class_quantile",
         ):
             value = saved_args.get(k) if isinstance(saved_args, dict) else getattr(saved_args, k, None)
             if value is not None:
                 setattr(args, k, value)
+
+    if args.embedding not in ("glove", "random"):
+        raise ValueError(f"Unsupported embedding={args.embedding!r}; choose 'glove' or 'random'.")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -113,12 +115,8 @@ def main():
             label_counts[int(class_id)] += 1.0
     tail_ids = select_rare_classes(label_counts, args.rare_class_ids, args.rare_class_quantile)
 
-    # Reproduce the same class-embedding source used at training time (GloVe default, or CLIP /
-    # random). This keeps the first GCN layer's weight shape consistent with the checkpoint.
-    if getattr(args, "embedding", "glove") == "clip":
-        from mlgcn.models import load_clip_class_embeddings
-        inp = load_clip_class_embeddings(class_names, model_name=args.emb_model)
-    elif getattr(args, "embedding", "glove") == "random":
+    # Match the GloVe/random embedding shape used at training time before restoring weights.
+    if args.embedding == "random":
         inp = np.random.randn(ds.num_classes, 300).astype(np.float32)
     else:
         inp = ds.inp   # GloVe [C, 300]

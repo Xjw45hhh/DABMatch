@@ -28,7 +28,6 @@ from numbers import Integral, Real
 
 import numpy as np
 import torch
-import torch.nn as nn
 
 from .metrics import compute_logit_stats, compute_metrics
 from .pseudo_label import DualThresholdSelector
@@ -180,7 +179,6 @@ class FreeMatchMultiLabel:
             sup_hard_neg_loss_multiplier_by_class
         )
         self._last_sup_hard_neg_count = 0
-        self.use_amp = use_amp
         self.log = logger
 
         # AMP autocast context manager (torch 2.x API).
@@ -232,10 +230,6 @@ class FreeMatchMultiLabel:
         progress = min(1.0,self.it / warmup_iters)
         self.criterion.set_progress(progress)
 
-    def _per_class_threshold(self):
-        """Compatibility accessor for the positive half of the new thresholds."""
-        return self.pseudo_selector.thresholds()[0]
-
     def _per_class_thresholds(self):
         return self.pseudo_selector.thresholds()
 
@@ -243,18 +237,8 @@ class FreeMatchMultiLabel:
     def _update_threshold(self, probs_ulb):
         """Update the dual-threshold score queue and legacy entropy statistics."""
         self.pseudo_selector.update(probs_ulb)
-        max_probs = probs_ulb.max(dim=-1)[0]
-        if self.use_quantile:
-            flat = probs_ulb.flatten().float()
-            q = torch.quantile(flat, self.thresh_q)
-        else:
-            q = torch.quantile(max_probs.float(), self.thresh_q)
-        self.time_p = self.time_p * self.ema_p + (1 - self.ema_p) * q
-        if self.clip_thresh:
-            self.time_p = torch.clamp(self.time_p, self.clip_lo, self.clip_hi)
 
         self.p_model = self.p_model * self.ema_p + (1 - self.ema_p) * probs_ulb.float().mean(dim=0)
-
         pos_count = (probs_ulb > 0.5).sum(dim=0).to(self.p_model.dtype)
         pos_sum = pos_count.sum()
         if pos_sum > 0:
@@ -442,12 +426,14 @@ class FreeMatchMultiLabel:
         with self.amp_cm:
             logits_x_lb = self.model(x_lb)
             sup_loss = self._sup_loss(logits_x_lb, y_lb)
+        tau_pos, tau_neg = self._per_class_thresholds()
+
         return {"sup_loss": sup_loss.item(), "unsup_loss": 0.0,
                 "sup_hard_neg_count": self._last_sup_hard_neg_count,
                 "ent_loss": 0.0, "total_loss": sup_loss.item(), "util_ratio": 0.0,
                 "util_pos_ratio": 0.0, "util_neg_ratio": 0.0, "util_ignore_ratio": 1.0,
-                "pseudo_pos_threshold_mean": self._per_class_thresholds()[0].mean().item(),
-                "pseudo_neg_threshold_mean": self._per_class_thresholds()[1].mean().item()}, sup_loss
+                "pseudo_pos_threshold_mean": tau_pos.mean().item(),
+                "pseudo_neg_threshold_mean": tau_neg.mean().item(),}, sup_loss
 
     def train_step(self, x_lb, y_lb, x_ulb_w, x_ulb_s):
         """
@@ -508,6 +494,7 @@ class FreeMatchMultiLabel:
 
             total_loss = sup_loss + self.lambda_u * unsup_loss + self.lambda_e * ent_loss
 
+        tau_pos, tau_neg = self._per_class_thresholds()
         return {
             "sup_loss": sup_loss.item(),
             "sup_hard_neg_count": self._last_sup_hard_neg_count,
@@ -520,8 +507,8 @@ class FreeMatchMultiLabel:
             "util_ignore_ratio": (~mask).float().mean().item(),
             "unsup_pos_loss": unsup_pos_loss.item(),
             "unsup_neg_loss": unsup_neg_loss.item(),
-            "pseudo_pos_threshold_mean": self._per_class_thresholds()[0].mean().item(),
-            "pseudo_neg_threshold_mean": self._per_class_thresholds()[1].mean().item(),
+            "pseudo_pos_threshold_mean": tau_pos.mean().item(),
+            "pseudo_neg_threshold_mean": tau_neg.mean().item(),
         }, total_loss
 
     # ------------------------------------------------------------------ eval

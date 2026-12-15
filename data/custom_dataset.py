@@ -2,10 +2,6 @@
 """
 Multi-label semi-supervised DataLoader for the private dataset.
 
-Adapted from the prior working implementation in
-D:\\freematch_mlgcn\\semilearn\\datasets\\custom_semi.py.
-
-Data layout (D:\\CV\\custom_muti)
 ------------------------------
     data/
         train/    <image files>

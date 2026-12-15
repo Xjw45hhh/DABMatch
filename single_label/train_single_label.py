@@ -2,7 +2,7 @@
 """Train independent single-label FreeMatch; the original train.py is unchanged."""
 import argparse
 
-from single_freematch.engine import load_config, train
+from single_label.engine import load_config, train
 
 
 def boolean(value):

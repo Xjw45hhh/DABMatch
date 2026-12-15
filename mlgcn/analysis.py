@@ -31,7 +31,6 @@ MODEL_DEFAULTS = {
     "gcn_t": 0.4,
     "gcn_hidden": 1024,
     "embedding": "glove",
-    "emb_model": "openai/clip-vit-base-patch32",
     "img_size": 224,
     "labeled_ratio": 0.2,
     "split_mode": "by_prefix",

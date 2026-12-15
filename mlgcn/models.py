@@ -154,49 +154,6 @@ def gen_adj(A):
     return adj
 
 
-def load_clip_class_embeddings(class_names, model_name="openai/clip-vit-base-patch32",
-                               device=None, batch_size=32, local_files_only=False):
-    """Encode ``class_names`` (list[str]) with a CLIP text encoder into ``[C, d]`` float32.
-
-    Uses HuggingFace ``transformers`` (``CLIPModel`` + ``CLIPProcessor``); the returned vector is
-    L2-normalised. The embedding dim ``d`` is taken from the model (e.g. 512 for ViT-B/32, 768 for
-    ViT-L/14) and is inferred by ``build_model``/``GCNResnet`` so it always matches the first GCN
-    layer.
-
-    .. note:: First use needs the CLIP weights.
-        * Online: ``local_files_only=False`` (default) downloads the model from the HF hub once.
-        * Offline / already downloaded: pass ``local_files_only=True`` (fails fast, no network),
-          after e.g. ``python -c "from transformers import CLIPModel; CLIPModel.from_pretrained('openai/clip-vit-base-patch32')"``.
-
-    If the model cannot be loaded (e.g. offline and not cached), a random ``[C, 512]`` embedding is
-    returned so training can still proceed — inspect the warning before trusting it.
-    """
-    try:
-        import os as _os
-        _os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "15")  # bound per-request timeout
-        import torch
-        from transformers import CLIPModel, CLIPProcessor
-        dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        # model = CLIPModel.from_pretrained(model_name, local_files_only=local_files_only)
-        # processor = CLIPProcessor.from_pretrained(model_name, local_files_only=local_files_only)
-        model = CLIPModel.from_pretrained("/root/autodl-tmp/free_mlgcn/clip_model")
-        processor = CLIPProcessor.from_pretrained("/root/autodl-tmp/free_mlgcn/clip_model")
-        model.to(dev).eval()
-        texts = [f"a photo of {name}" for name in class_names]
-        embs = []
-        with torch.no_grad():
-            for i in range(0, len(texts), batch_size):
-                chunk = texts[i:i + batch_size]
-                inputs = processor(text=chunk, return_tensors="pt", padding=True).to(dev)
-                feats = model.get_text_features(**inputs)
-                feats = feats / feats.norm(dim=-1, keepdim=True)
-                embs.append(feats.cpu().numpy())
-        return np.concatenate(embs, axis=0).astype(np.float32)
-    except Exception as e:
-        print(f"[models] WARNING: CLIP text embedding failed ({e}); falling back to random init.")
-        return np.random.randn(len(class_names), 512).astype(np.float32)
-
-
 class GraphConvolution(nn.Module):
     """GCN layer with optional (broadcastable) bias, as used by ML-GCN.
         support = input @ weight
