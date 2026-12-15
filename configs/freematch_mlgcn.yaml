@@ -50,7 +50,6 @@ T: 0.5
 ema_p: 0.999              # 概率统计/公平性状态的 EMA 动量
 conf_pow: 2.0             # 一致性置信度软权重指数，正负伪标签均使用各自置信度
 unsup_pos_neg_balance: True # 正负分别归一化后平均；D组消融设为False，改为按总权重统一归一化
-unsup_class_balance: False # 伪标签的尾部感知重加权
 fairness_weight: 0.15     # 熵正则公平项权重
 fairness_class_weight_max: 20.0
 

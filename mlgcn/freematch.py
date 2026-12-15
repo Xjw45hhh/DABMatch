@@ -95,7 +95,7 @@ class FreeMatchMultiLabel:
                  asl_warmup_ratio=0.03, label_counts=None, cb_beta=0.999,
                  thresh_q=0.7, thresh_mod_min=0.15, thresh_lo=0.15, thresh_hi=0.85,
                  clip_lo=0.4, clip_hi=0.90,
-                 conf_pow=2.0, unsup_class_balance=True,
+                 conf_pow=2.0,
                  fairness_weight=0.15, fairness_class_weight_max=20.0,
                  device="cuda", use_amp=False, logger=print,
                  pseudo_threshold_mode="fixed", pseudo_pos_threshold=0.95,
@@ -144,7 +144,6 @@ class FreeMatchMultiLabel:
         self.clip_hi = clip_hi
         # ---- P1-2: confidence-soft-weighted unsupervised consistency loss ----
         self.conf_pow = conf_pow  # 0 => plain binary mask (old behaviour)
-        self.unsup_class_balance = unsup_class_balance  # tail-aware re-weighting of pseudo-labels
         self.unsup_pos_neg_balance = unsup_pos_neg_balance  # False => pool both signs
         # ---- P1-3: strengthened entropy fairness term ----
         self.fairness_weight = fairness_weight
@@ -391,7 +390,7 @@ class FreeMatchMultiLabel:
         Confidence is p for selected positives and 1-p for selected negatives.
         With unsup_pos_neg_balance, each non-empty sign contributes one weighted
         mean; otherwise all selected entries share one weight denominator.
-        Class balancing is applied only to positives, independently of this switch.
+        Weights depend only on the masks and teacher confidence.
         """
         per_elem = self.consistency_criterion(logits_s, pseudo_targets)
         if per_elem.ndim == 0 or per_elem.shape != pseudo_targets.shape:
@@ -399,8 +398,6 @@ class FreeMatchMultiLabel:
         probabilities = probs_w.detach().float()
         pos_weight = pos_mask.float() * probabilities.pow(self.conf_pow)
         neg_weight = neg_mask.float() * (1.0 - probabilities).pow(self.conf_pow)
-        if self.unsup_class_balance:
-            pos_weight = pos_weight * self._class_balancing_weight().unsqueeze(0)
 
         pos_mass, neg_mass = pos_weight.sum(), neg_weight.sum()
         positive_loss = (per_elem * pos_weight).sum() / pos_mass.clamp_min(1e-7)

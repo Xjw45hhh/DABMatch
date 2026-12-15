@@ -11,7 +11,6 @@ shared_overrides:
   pseudo_pos_fraction_by_class: {}
   pseudo_neg_fraction_by_class: {}
   conf_pow: 0.0
-  unsup_class_balance: false
   eval_with_ema: true
   hard_label: true
   # Retain the inherited ResNet-101 backbone and 448 image size.

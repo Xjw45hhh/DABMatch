@@ -171,8 +171,6 @@ def add_argument(parser):
                         help="confidence exponent for soft-weighting the unlabeled loss (0 = hard mask)")
     parser.add_argument("--unsup_pos_neg_balance", type=str2bool, default=True,
                         help="average positive/negative weighted means; False pools all selected weights")
-    parser.add_argument("--unsup_class_balance", type=str2bool, default=True,
-                        help="tail-aware re-weighting of pseudo-labels in the unlabeled loss")
     parser.add_argument("--fairness_weight", type=float, default=0.15,
                         help="weight of the fairness term in the entropy regularizer")
     parser.add_argument("--fairness_class_weight_max", type=float, default=20.0,
@@ -779,7 +777,7 @@ def train(args):
             thresh_q=args.thresh_q, thresh_mod_min=args.thresh_mod_min,
             thresh_lo=args.thresh_lo, thresh_hi=args.thresh_hi,
             clip_lo=args.clip_lo, clip_hi=args.clip_hi,
-            conf_pow=args.conf_pow, unsup_class_balance=args.unsup_class_balance,
+            conf_pow=args.conf_pow,
             unsup_pos_neg_balance=args.unsup_pos_neg_balance,
             fairness_weight=args.fairness_weight,
             fairness_class_weight_max=args.fairness_class_weight_max,
