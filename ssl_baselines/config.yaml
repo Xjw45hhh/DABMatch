@@ -2,7 +2,6 @@
 base_config: configs/freematch_mlgcn.yaml
 output_root: ssl_baselines/outputs
 shared_overrides:
-  oversample: false
   sup_pos_loss_multiplier_by_class: {}
   sup_hard_neg_loss_multiplier_by_class: {}
   pseudo_pos_threshold_by_class: {}

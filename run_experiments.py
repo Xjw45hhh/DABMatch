@@ -93,7 +93,7 @@ def build_matrix():
             "loss": "bce", "labeled_ratio": 0.2,
             "lambda_u": 1.0, "lambda_e": 0.02,
             "use_ema_teacher": True, "eval_with_ema": True,
-            "use_class_balancing": True, "oversample": False,
+            "use_class_balancing": True,
             "pseudo_threshold_mode": "cap",
             "pseudo_pos_threshold": 0.95, "pseudo_neg_threshold": 0.05,
             "pseudo_pos_fraction": 0.5, "pseudo_neg_fraction": 0.5,

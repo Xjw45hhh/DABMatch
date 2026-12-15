@@ -93,7 +93,7 @@ GCN 每次训练都直接使用 `lb_loader.dataset.img_list` 重建标签图，�
 ML-GCN/GMP 的全局最大池化使用空间最大值归约，保留有限输入下首个最大值的梯度规则，
 避开 `adaptive_max_pool2d_backward_cuda` 的确定性限制；输出形状和 checkpoint 参数键保持兼容。
 有标签、无标签、验证、测试加载器各自使用独立生成器；数据 worker 同步设置 Python、
-NumPy 种子，稀有类过采样也有独立的采样生成器。数据增强仍随批次变化，相同环境与
+NumPy 种子。数据增强仍随批次变化，相同环境与
 相同执行过程下的重复运行会复用同一随机序列。
 
 每次训练在运行目录写入 `reproducibility.json`，记录软件/硬件环境、随机种子、确定性
@@ -123,7 +123,6 @@ python train.py --c configs/freematch_mlgcn.yaml --deterministic false
 | D | **完整方法**：FreeMatch + ML-GCN + ASL |
 | E / F | **无图**（GAP）/ **无 GCN 头**（GMP）+ ASL（验证 ML-GCN 的作用） |
 | G_ratio_* | `labeled_ratio` = 0.05 / 0.1 / 0.2 / 0.5（探究无标签数据量收益） |
-| I | 稀有类采样基线 |
 
 ```bash
 # 跑全部实验并汇总到 CSV
@@ -132,8 +131,6 @@ python run_experiments.py --base configs/freematch_mlgcn.yaml --out_csv results_
 # 只跑 A、B、D
 python run_experiments.py --only A_sup_mlgcn_bce,B_sup_mlgcn_asl,D_ssl_mlgcn
 
-# 稀有类采样基线
-python run_experiments.py --only D_ssl_mlgcn,I_tail_sampler --out_csv tail_sampler_results.csv
 ```
 
 ---

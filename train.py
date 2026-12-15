@@ -116,8 +116,6 @@ def add_argument(parser):
                         help="maximum true hard negatives selected per configured class in each labeled batch")
     parser.add_argument("--sup_hard_neg_min_prob", type=float, default=0.5,
                         help="minimum student probability for a true negative to enter supervised hard-negative selection")
-    parser.add_argument("--oversample", type=str2bool, default=False,
-                        help="class-balanced over-sampling (effective-number) of labeled data")
     parser.add_argument("--cb_beta", type=float, default=0.999,
                         help="beta for effective-number class balancing (Cui et al., CVPR 2019)")
 
@@ -461,15 +459,6 @@ def build_loaders(args):
         for l in item["labels"]:
             label_counts[int(l)] += 1.0
     print(f"[data] labeled per-class counts: {list(label_counts.astype(int))}")
-    # Optional class-balanced over-sampling (P0): draw rare-class images more often.
-    if getattr(args, "oversample", False) and train_lb.num_classes > 0 and len(train_lb) > 0:
-        w = _oversampling_sampler(train_lb, num_classes, beta=getattr(args, "cb_beta", 0.999))
-        sampler = torch.utils.data.WeightedRandomSampler(
-            w, num_samples=len(train_lb), replacement=True,
-            generator=_data_generator(args.seed, 4))
-        lb_loader = DataLoader(train_lb, batch_size=args.batch_size, sampler=sampler,
-                               drop_last=True, generator=lb_generator, **dl_kwargs)
-        print(f"[data] class-balanced over-sampling enabled (effective-number, beta={args.cb_beta})")
 
     class_names = [train_lb.idx2cat[i] for i in range(train_lb.num_classes)]
 
@@ -483,29 +472,6 @@ def build_loaders(args):
 
 
 # --------------------------------------------------------------------------- model
-def _oversampling_sampler(dataset, num_classes, beta=0.999):
-    """Class-balanced (effective-number) sampling weights for a multi-label dataset.
-
-    Each image gets the maximum ``1 / effective_number`` over its positive labels, so a rare
-    label is not diluted by co-occurring head labels (Cui et al., CVPR 2019). Returns a numpy
-    weight vector, one entry per dataset sample.
-    """
-    counts = np.zeros(num_classes, dtype=np.float64)
-    for it in dataset.img_list:
-        for l in it["labels"]:
-            counts[int(l)] += 1.0
-    en = (1.0 - beta ** np.maximum(counts, 1.0)) / (1.0 - beta + 1e-7)  # effective number E_n
-    inv = 1.0 / np.maximum(en, 1e-7)  # class-balanced weight = 1/E_n
-    w = np.empty(len(dataset), dtype=np.float64)
-    for i, it in enumerate(dataset.img_list):
-        if it["labels"]:
-            w[i] = inv[list(it["labels"])].max()
-        else:
-            w[i] = 1.0
-    w = w / (w.sum() + 1e-7) * len(w)  # normalise so the sampler scale is ~1x
-    return w
-
-
 _FEAT = {"resnet18": 512, "resnet34": 512, "resnet50": 2048, "resnet101": 2048}
 
 

@@ -142,15 +142,10 @@ def _clone_records(dataset, records):
     return result
 
 
-def _new_loader(dataset, source, args, *, unlabeled=False, paired=False):
+def _new_loader(dataset, source, *, unlabeled=False, paired=False):
     wrapped = _TrainingViews(dataset, indexed=unlabeled, paired=paired)
-    sampler = None
-    if not unlabeled and getattr(args, "oversample", False):
-        weights = reference._oversampling_sampler(dataset, dataset.num_classes, args.cb_beta)
-        sampler = torch.utils.data.WeightedRandomSampler(
-            weights, len(dataset), replacement=True, generator=reference._data_generator(args.seed, 4))
-    return DataLoader(wrapped, batch_size=source.batch_size, shuffle=sampler is None and len(dataset) > 0,
-                      sampler=sampler, drop_last=source.drop_last,
+    return DataLoader(wrapped, batch_size=source.batch_size, shuffle=len(dataset) > 0,
+                      drop_last=source.drop_last,
                       num_workers=source.num_workers, pin_memory=source.pin_memory,
                       collate_fn=_indexed_collate if unlabeled else (_paired_collate if paired else reference.collate_fn),
                       worker_init_fn=source.worker_init_fn, generator=source.generator)
@@ -285,9 +280,9 @@ def run_comparison(args, strategy_factory, comparison_name, options=None):
             phase = stage_args.comparison_phase
             supervised = calibration if phase == "finetune" else sup
             supervised.strong_transform = reference.build_transform(stage_args, "strong")
-            lb = _new_loader(supervised, lb, stage_args, paired=phase == "warmup")
+            lb = _new_loader(supervised, lb, paired=phase == "warmup")
             combined = _clone_records(ulb.dataset, ulb.dataset.img_list + calibration.img_list)
-            ulb = _new_loader(combined, ulb, stage_args, unlabeled=True)
+            ulb = _new_loader(combined, ulb, unlabeled=True)
             counts = np.zeros(stage_args.num_classes, dtype=np.float32)
             for row in supervised.img_list:
                 counts[row["labels"]] += 1

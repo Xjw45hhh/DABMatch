@@ -90,9 +90,6 @@ sup_hard_neg_loss_multiplier_by_class: {}  # 仅加强所选真实困难负标�
 sup_hard_neg_topk: 2  # 每个已配置类别、每个有标签 batch 最多选择的真实负例数
 sup_hard_neg_min_prob: 0.5  # 仅标签为 0 且学生预测概率不低于此值的项参与选择；沿用原监督损失分母
 
-#稀有类过采样
-oversample: False
-
 # 固定原数据集的尾类：container、door、person、rescue equipment。
 # 原数据集与扩充数据集使用相同类别计算验证/测试尾类指标；[] 可恢复自动选择。
 rare_class_ids: []
