@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-evaluate.py — unified evaluation of a saved checkpoint on val / test data.
+evaluate.py — unified evaluation of a DABMatch checkpoint on val / test data.
 
 Loads a checkpoint saved by ``train.py`` (final.pth or best.pth), rebuilds the model and data
 with the saved config, computes multi-label metrics (mAP, macro/micro F1, precision/recall,
@@ -9,7 +9,7 @@ hamming) and writes a CSV report.
 
 Usage
 -----
-    python evaluate.py --checkpoint outputs/freematch_mlgcn_resnet50/best.pth --phase val
+    python evaluate.py --checkpoint outputs/freematch_mlgcn/best.pth --phase val
     python evaluate.py --checkpoint outputs/D_baseline_v2/best.pth --phase test
 """
 import argparse

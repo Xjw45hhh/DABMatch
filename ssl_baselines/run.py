@@ -1,6 +1,6 @@
 """Run controlled multi-label SSL experiments in separate processes.
 
-Usage (project root): python -m ssl_baselines.run --all
+Usage (DABMatch project root): python -m ssl_baselines.run --all
 Configuration, new code and default experiment outputs stay in ssl_baselines/.
 """
 import argparse
@@ -92,7 +92,7 @@ def load_plan(cli):
     unknown = set(config) - {"base_config", "output_root", "shared_overrides", "methods"}
     if unknown:
         raise ValueError(f"Unknown comparison config keys: {sorted(unknown)}")
-    base = resolve(cli.base or config.get("base_config", "configs/freematch_mlgcn.yaml"))
+    base = resolve(cli.base or config.get("base_config", "configs/dabmatch.yaml"))
     if not base.is_file():
         raise FileNotFoundError(base)
     base_values = yaml.safe_load(base.read_text(encoding="utf-8-sig")) or {}

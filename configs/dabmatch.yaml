@@ -1,6 +1,6 @@
 # =============================================================================
-# Main config: FreeMatch + ML-GCN + ASL, ResNet (4GB-friendly)
-# Usage:  python train.py --c configs/freematch_mlgcn.yaml
+# DABMatch main config: ML-GCN with a ResNet backbone; BCE / ASL supervised loss.
+# Usage:  python train.py --c configs/dabmatch.yaml
 # =============================================================================
 data_dir: "dataset/custom_multi_grouped"
 adj_file: "dataset/custom_multi_grouped/custom_adj.pkl"

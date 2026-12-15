@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Positive/negative selection for semi-supervised multi-label training.
+"""Positive/negative selection for DABMatch semi-supervised multi-label training.
 
 The default SAT mode applies FreeMatch independently to p and 1-p. Each side
 maintains an EMA global confidence and an EMA class-probability vector:

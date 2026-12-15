@@ -1,6 +1,6 @@
 # D2L-only low-memory configuration. Run with --methods d2l_mat.
 # Other methods keep using ssl_baselines/config.yaml.
-base_config: configs/freematch_mlgcn.yaml
+base_config: configs/dabmatch.yaml
 output_root: ssl_baselines/outputs_d2l_lowmem
 shared_overrides:
   sup_pos_loss_multiplier_by_class: {}

@@ -1,15 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-FreeMatch (Microsoft Semi-supervised-learning / USB) adapted to multi-label classification.
+DABMatch semi-supervised multi-label training with class-wise dual thresholds.
 
 References:
   - FreeMatch: https://github.com/microsoft/Semi-supervised-learning.git  (semilearn.algorithms.freematch)
   - CAP (NeurIPS 2023): https://arxiv.org/abs/2305.02795 (class-wise positive/negative selection)
-  - Adapted from the prior working implementation in
-    D:\\freematch_mlgcn\\semilearn\\algorithms\\freematch_mlgcn\\.
+  - DABMatch adapts these components in a standalone multi-label training pipeline.
 
-What FreeMatch does and how it is adapted for multi-label
-----------------------------------------------------------
+DABMatch training mechanisms
+----------------------------
   1. Two thresholds per class select positive and negative pseudo-labels separately.
      The interval between the thresholds is ignored. Training uses CAP-inspired
      labeled-frequency quantiles, estimated from a bounded recent-score queue.
@@ -18,7 +17,8 @@ What FreeMatch does and how it is adapted for multi-label
   3. An entropy regularizer (confidence + fairness terms) sharpens model prediction and prevents
      collapse toward a few dominant classes.
 
-This module is framework-agnostic: it exposes a ``FreeMatchMultiLabel`` class with a
+This module is framework-agnostic: it exposes the ``DABMatchMuilLabel`` class and
+implements DABMatch with
 ``train_step``, ``evaluate``, ``update`` (EMA), and ``state_dict``. It does not depend on the
 semilearn framework, so it is easy to run on a small (4 GB) GPU with a standalone train.py.
 """
@@ -36,7 +36,7 @@ from .pseudo_label import DualThresholdSelector
 def entropy_loss(mask, logits_s, prob_model, label_hist, fairness_weight=0.15,
                  class_weight_max=20.0, loss_clamp=10.0):
     """
-    Multi-label entropy regularizer (FreeMatch) — confidence + fairness terms.
+    DABMatch multi-label entropy regularizer, adapted from FreeMatch: confidence + fairness.
 
     Keep [B, C] until the masked per-class means are computed. Classes without
     selected entries are excluded from the relative-distribution fairness term.
@@ -85,8 +85,8 @@ def entropy_loss(mask, logits_s, prob_model, label_hist, fairness_weight=0.15,
     return torch.clamp(loss, 0.0, loss_clamp)
 
 
-class FreeMatchMultiLabel:
-    """Self-contained FreeMatch + multi-label trainer (student + EMA teacher)."""
+class DABMatchMuilLabel:
+    """DABMatch multi-label trainer (student + EMA teacher)."""
 
     def __init__(self, model, num_classes, criterion, consistency_criterion, loss_type="asl",
                  T=0.5, hard_label=False, ema_p=0.999, ema_m=0.999, use_ema_teacher=True,
@@ -604,7 +604,7 @@ if __name__ == "__main__":
     torch.manual_seed(0)
     model = build_model(15, backbone="resnet50", variant="gcn", pretrained=False,
                         adj_file=None, inp=None)
-    algo = FreeMatchMultiLabel(model, 15, build_loss("asl", reduction="none"),
+    algo = DABMatchMuilLabel(model, 15, build_loss("asl", reduction="none"),
                                build_loss("bce", reduction="none"),
                                device="cpu", use_ema_teacher=True)
     algo.num_train_iter = 1000

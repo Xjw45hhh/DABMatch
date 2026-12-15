@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-run_experiments.py — run the full set of baselines / ablations and summarize results.
+run_experiments.py — run DABMatch baselines / ablations and summarize results.
 
 Each experiment overrides a few keys on top of the base config and runs ``train.train``.
 Metrics are collected from the ``final.pth`` written by train.py and summarized into a table
@@ -155,7 +155,7 @@ def build_matrix():
         "variant": "gcn_identity", "save_name": "G_ssl_gcn_identity",
     })
 
-    # SSL label-ratio sweep (full method)
+    # DABMatch label-ratio sweep (full method).
     for ratio in (0.05, 0.1, 0.2, 0.5):
         key = f"G_ratio_{int(ratio * 100):02d}"
         M[key] = (f"Full method, labeled_ratio={ratio}              ", {
@@ -175,7 +175,7 @@ def run_one(base_config, name, desc, overrides):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base", default="configs/freematch_mlgcn.yaml")
+    parser.add_argument("--base", default="configs/dabmatch.yaml")
     parser.add_argument("--only", default="", help="comma-separated experiment names to run")
     parser.add_argument("--skip", default="", help="comma-separated experiment names to skip")
     parser.add_argument("--out_csv", default="", help="write a summary CSV")

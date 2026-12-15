@@ -1,4 +1,4 @@
-"""Run SSL comparisons through the project's original, unmodified train.py.
+"""Run SSL comparisons through DABMatch's shared train.py.
 
 Patches are scoped to one call in one process. Method-specific models, stages,
 training partitions and objectives use the original runner/checkpoint format.
@@ -447,7 +447,7 @@ def run_comparison(args, strategy_factory, comparison_name, options=None):
                 patch.object(reference, "_resolve_adj_source", redirect_graph), \
                 patch.object(reference, "build_model_from_args", build_comparison_model), \
                 patch.object(reference, "build_optimizer", build_comparison_optimizer), \
-                patch.object(reference, "FreeMatchMultiLabel", factory), \
+                patch.object(reference, "DABMatchMuilLabel", factory), \
                 patch.object(builtins, "print", method_print):
             result = reference.train(stage_args)
         if not staged:

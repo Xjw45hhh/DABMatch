@@ -1,1 +1,1 @@
-"""Controlled multi-label SSL comparisons; original project sources are read-only."""
+"""Controlled multi-label SSL comparisons for DABMatch using the shared training runner."""

@@ -1,21 +1,21 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-train.py — unified semi-supervised multi-label training for FreeMatch + ML-GCN + ASL.
+train.py — unified semi-supervised multi-label training for DABMatch.
 
 Pipeline
 --------
   * Load labeled / unlabeled (from the labeled pool with labels hidden) / validation / test data.
   * Build an ML-GCN (or plain ResNet baseline) model + GloVe class embeddings.
   * Build the loss (ASL by default, or BCE) + a per-element consistency loss.
-  * Wrap everything in FreeMatchMultiLabel (per-class dual thresholds, EMA teacher, entropy reg).
+  * Run DABMatch via DABMatchMuilLabel (per-class dual thresholds, EMA teacher, entropy reg).
   * Train with AMP on a single GPU, evaluate validation mAP periodically, early-stop, then test
     the best checkpoint once.
 
 Usage
 -----
-    python train.py --c configs/freematch_mlgcn.yaml
-    python train.py --c configs/freematch_mlgcn.yaml --save_name baseline
+    python train.py --c configs/dabmatch.yaml
+    python train.py --c configs/dabmatch.yaml --save_name baseline
 """
 import argparse
 import hashlib
@@ -48,7 +48,7 @@ if sys.platform.startswith("win"):
         pass
 
 from data import MultiLabelDataset, collate_fn, select_rare_classes
-from mlgcn import build_model, build_loss, FreeMatchMultiLabel
+from mlgcn import build_model, build_loss, DABMatchMuilLabel
 from mlgcn.metrics import format_report
 
 # Single source of image normalisation stats (from the private dataset).
@@ -174,7 +174,7 @@ def add_argument(parser):
     parser.add_argument("--fairness_class_weight_max", type=float, default=20.0,
                         help="cap of inverse-frequency weighting inside the fairness term")
 
-    # algorithm (FreeMatch)
+    # DABMatch algorithm (legacy identifier retained for compatibility).
     parser.add_argument("--algorithm", type=str, default="freematch_mlgcn")
     parser.add_argument("--T", type=float, default=0.5)
     parser.add_argument("--hard_label", type=str2bool, default=False)
@@ -717,7 +717,7 @@ def train(args):
         )
 
         # --- algorithm ---
-        algo = FreeMatchMultiLabel(
+        algo = DABMatchMuilLabel(
             model, args.num_classes, criterion, consistency_criterion, loss_type=args.loss,
             T=args.T, hard_label=args.hard_label, ema_p=args.ema_p, ema_m=args.ema_m,
             use_ema_teacher=args.use_ema_teacher, use_quantile=args.use_quantile,

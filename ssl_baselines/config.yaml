@@ -1,5 +1,5 @@
-# All shared model/data/optimizer settings inherit the current multi-label run.
-base_config: configs/freematch_mlgcn.yaml
+# All shared model/data/optimizer settings inherit the DABMatch multi-label run.
+base_config: configs/dabmatch.yaml
 output_root: ssl_baselines/outputs
 shared_overrides:
   sup_pos_loss_multiplier_by_class: {}

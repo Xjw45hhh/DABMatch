@@ -1,15 +1,15 @@
-# FreeMatch + ML-GCN + ASL —— 半监督多标签图像分类
+# DABMatch —— 半监督多标签图像分类
 
-本项目将三个开源工作整合为一个**可运行的半监督多标签分类流水线**，用于您的私有数据集
+DABMatch 参考以下开源工作，构建**可运行的半监督多标签分类流水线**，用于您的私有数据集
 `D:\CV\custom_muti`：
 
 | 组件 | 来源 | 在本项目中的角色 |
 |------|------|------------------|
-| **FreeMatch** | [microsoft/Semi-supervised-learning](https://github.com/microsoft/Semi-supervised-learning.git) | 半监督训练算法（自适应每类阈值 + EMA teacher + 熵正则） |
+| **FreeMatch** | [microsoft/Semi-supervised-learning](https://github.com/microsoft/Semi-supervised-learning.git) | DABMatch 半监督训练框架与熵正则的参考来源 |
 | **ML-GCN** | [megvii-research/ML-GCN](https://github.com/megvii-research/ML-GCN.git) | 多标签分类模型（ResNet + 标签相关性图 GCN 头） |
 | **ASL** | [Alibaba-MIIL/ASL](https://github.com/Alibaba-MIIL/ASL.git) | 多标签损失函数（不对称聚焦 + 硬裁剪） |
 
-三个开源库没有直接提供"半监督多标签"的组合，因此本项目**提取它们各自的核心逻辑**，
+三个开源库没有直接提供"半监督多标签"的组合，因此 DABMatch **提取它们各自的核心逻辑**，
 在一个独立、自包含的代码框架（不依赖庞大的 semilearn 运行环境）中完成集成，并在 4 GB 显存的
 RTX 3050 Laptop 上做了适配。
 
@@ -23,8 +23,8 @@ pip install -r requirements.txt
 
 # 2) 确认数据集位于 dataset/custom_muti（含 data/train、data/val、data/test 及对应标注）
 
-# 3) 训练（默认 ResNet-50、ASL、FreeMatch，labeled_ratio=0.2）
-python train.py --c configs/freematch_mlgcn.yaml
+# 3) 使用 DABMatch 主配置训练（labeled_ratio=0.2）
+python train.py --c configs/dabmatch.yaml
 
 # 4) 在验证集评估已保存的模型
 python evaluate.py --checkpoint outputs/freematch_mlgcn/best.pth --phase val
@@ -33,25 +33,29 @@ python evaluate.py --checkpoint outputs/freematch_mlgcn/best.pth --phase val
 python evaluate.py --checkpoint outputs/freematch_mlgcn/best.pth --phase test
 ```
 
-> 若使用更高分辨率（`configs/freematch_mlgcn_resnet50_384.yaml`，384×384）请配合小 batch。
+> 若提高 `configs/dabmatch.yaml` 中的图像分辨率，请配合小 batch。
 > 更多调参见 [docs/04_训练与验证.md](docs/04_训练与验证.md)。
+
+为保留现有运行参数和结果路径，默认 `save_name` 与 `algorithm` 标识仍为
+`freematch_mlgcn`，内部训练类为 `DABMatchMuilLabel`；项目和主方法统一称为
+DABMatch。独立单标签 FreeMatch 与半监督对照方法保留各自的算法名称。
 
 ---
 
 ## 2. 目录结构
 
 ```
-free_mlgcn/
+DABMatch/
 ├── README.md                     # 本文件
 ├── requirements.txt
-├── train.py                      # 统一训练脚本（加载/模型/损失/FreeMatch/验证/早停）
+├── train.py                      # DABMatch 统一训练脚本（加载/模型/损失/验证/早停）
 ├── evaluate.py                   # 统一评估脚本（mAP / F1 等，输出 CSV）
 ├── visualize_gradcam.py          # 分类 TP/FP/FN 与单图 Grad-CAM 可视化
 ├── run_experiments.py            # 一键跑基准 + 消融矩阵并汇总
-├── mlgcn/                        # 核心库
+├── mlgcn/                        # DABMatch 核心库（保留 ML-GCN 模型包名）
 │   ├── models.py                 #   ML-GCN + ResNet GAP/GMP 基线（可配置 backbone）
 │   ├── losses.py                 #   ASL / ASL-Soft / BCE
-│   ├── freematch.py              #   FreeMatch 多标签核心 + EMA teacher
+│   ├── dabmatch.py               #   DABMatch 多标签核心 + EMA teacher
 │   ├── gradcam.py                #   多标签 Grad-CAM 与难例选择工具
 │   ├── analysis.py               #   Grad-CAM 严格加载与分类判定工具
 │   └── metrics.py                #   mAP / macro-micro F1 / hamming
@@ -59,9 +63,8 @@ free_mlgcn/
 │   ├── custom_dataset.py         # MultiLabelDataset（含 SSL 标签隐藏）+ collate_fn
 │   └── rare_class_selection.py  # 按原始有标签训练集选择稀有类
 ├── configs/                      # 训练配置（YAML）
-│   ├── freematch_mlgcn_resnet50.yaml
-│   ├── freematch_mlgcn_resnet50_384.yaml
-│   └── ablation/                 #  基准 / 消融配置
+│   ├── dabmatch.yaml             #   DABMatch 主配置
+│   └── freematch_single_label.yaml #  独立单标签 FreeMatch 对照配置
 └── docs/                         # 说明文档
     ├── 01_可行性分析.md
     ├── 02_数据准备与数据加载器.md
@@ -76,13 +79,13 @@ free_mlgcn/
 
 1. **数据**：实体训练/验证/测试集约按 7:2:1 划分；训练集再按 `labeled_ratio` 隐藏部分标签，其余作为`无标签`子集。
 2. **模型**：ML-GCN 用 ResNet 提取特征，每次训练都由本次 labeled 子集重新构造标签图，再结合 GloVe 词向量（`custom_glove_word2vec.pkl`）经 GCN 生成分类权重。
-3. **损失**：有标签可选 ASL/BCE；无标签统一用弱增强伪标签与强增强预测之间的 soft BCE（float32、逐元素计算），并叠加 FreeMatch 熵正则。固定教师软目标时，soft BCE 与逐类 Bernoulli KL 对学生的梯度相同。
+3. **损失**：有标签可选 ASL/BCE；无标签统一用弱增强伪标签与强增强预测之间的 soft BCE（float32、逐元素计算），并叠加由 FreeMatch 适配的熵正则。固定教师软目标时，soft BCE 与逐类 Bernoulli KL 对学生的梯度相同。
 4. **阈值**：训练默认使用 CAP 启发的逐类正/负双阈值。只从 labeled 子集估计类别频率，用最近 2048 条无标签教师预测计算逐类分位数；`p >= tau_pos[c]` 选正标签，`p <= tau_neg[c]` 选负标签，中间区域忽略。默认另限制 `tau_pos >= 0.95`、`tau_neg <= 0.05`，支持 `pseudo_threshold_mode: fixed` 做固定双阈值对照。
 5. **教师**：训练迭代中 EMA teacher 使用 `train()`；周期验证时临时切换为 `eval()`，结束后恢复学生和教师各自原来的模式，使本轮剩余迭代继续使用训练状态。验证异常时也会恢复模式。
 
 默认 `hard_label: False`，软伪标签为 `sigmoid(teacher_logits / T)`，选择掩码使用未加温度的概率；设为 `True` 时正目标为 1、负目标为 0。无监督损失对正、负两侧分别归一化后求平均；正侧用 `p^conf_pow`、负侧用 `(1-p)^conf_pow` 加权，无监督损失不再额外乘类别平衡权重。旧 `asl_soft_gamma_neg/pos` 仅兼容读取，旧单侧阈值参数不再控制伪标签选择。训练双阈值不改变验证/测试的决策阈值。
 
-阈值公式、参数解释、论文来源和复现实验命令见 [双阈值伪标签说明](docs/09_双阈值伪标签.md)。这是结合现有 FreeMatch 训练框架的 CAP 启发适配，包含在线分布估计和保守边界，并非原版 CAP 的完整复现。
+阈值公式、参数解释、论文来源和复现实验命令见 [双阈值伪标签说明](docs/09_双阈值伪标签.md)。这是 DABMatch 中参考 FreeMatch 训练框架的 CAP 启发适配，包含在线分布估计和保守边界，并非原版 CAP 的完整复现。
 
 GCN 每次训练都直接使用 `lb_loader.dataset.img_list` 重建标签图，只统计本次 labeled 子集；无论配置中的 `adj_file` 是否存在，都不读取旧图。新图覆盖保存在当前数据集根目录（`data_dir`）的 `custom_adj.pkl`，同时更新 `labeled_anno.json` 和 `labeled_adj_manifest.json`，并将运行时 `args.adj_file` 指向新图。改变标注比例、随机种子或切分方式后，生成的图和来源记录会随实际 labeled 子集更新。程序不修改 YAML 配置。
 
@@ -106,7 +109,7 @@ NumPy 种子。数据增强仍随批次变化，相同环境与
 严格模式可能降低运行速度，遇到没有确定性实现的算子会报错。需要速度优先时可显式关闭：
 
 ```bash
-python train.py --c configs/freematch_mlgcn.yaml --deterministic false
+python train.py --c configs/dabmatch.yaml --deterministic false
 ```
 
 ---
@@ -119,14 +122,14 @@ python train.py --c configs/freematch_mlgcn.yaml --deterministic false
 |------|------|
 | A / B | 全监督 ML-GCN + BCE / ASL（**基线**，用 100% 标签） |
 | H | **弱监督基线**：ML-GCN + ASL，只用 `labeled_ratio=0.2` 的标签、**不用无标签**（对比 D 可得半监督增益） |
-| C | FreeMatch + ML-GCN，损失换为 **BCE**（验证 ASL 的作用） |
-| D | **完整方法**：FreeMatch + ML-GCN + ASL |
+| C | DABMatch + ML-GCN，使用 **BCE** 监督损失 |
+| D | DABMatch + ML-GCN，使用 **ASL** 监督损失 |
 | E / F | **无图**（GAP）/ **无 GCN 头**（GMP）+ ASL（验证 ML-GCN 的作用） |
 | G_ratio_* | `labeled_ratio` = 0.05 / 0.1 / 0.2 / 0.5（探究无标签数据量收益） |
 
 ```bash
 # 跑全部实验并汇总到 CSV
-python run_experiments.py --base configs/freematch_mlgcn.yaml --out_csv results_summary.csv
+python run_experiments.py --base configs/dabmatch.yaml --out_csv results_summary.csv
 
 # 只跑 A、B、D
 python run_experiments.py --only A_sup_mlgcn_bce,B_sup_mlgcn_asl,D_ssl_mlgcn
@@ -139,7 +142,7 @@ python run_experiments.py --only A_sup_mlgcn_bce,B_sup_mlgcn_asl,D_ssl_mlgcn
 
 - **PyTorch ≥ 2.0、torchvision ≥ 0.15**（图 / 嵌入加载、RandAugment 均依赖）。
 - 图像归一化 mean/std 取私有数据集统计值（`DEFAULT_MEAN/STD`）。
-- 代码在 `mlgcn/` 与 `data/` 中各自独立（`models/losses/freematch` 均不依赖 semilearn 框架），便于单独测试与二次开发。
+- 代码在 `mlgcn/` 与 `data/` 中各自独立（`models/losses/dabmatch` 均不依赖 semilearn 框架），便于单独测试与二次开发。
 
 ---
 

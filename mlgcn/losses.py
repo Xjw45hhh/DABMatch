@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 
 """
-Loss functions for semi-supervised multi-label classification.
+Loss functions for DABMatch semi-supervised multi-label classification.
 
 Supervised:
     AsymmetricLoss
@@ -72,7 +72,7 @@ class AsymmetricLoss(nn.Module):
             disable_torch_grad_focal_loss
         )
 
-        # Used by FreeMatch ASL warmup.
+        # Used by DABMatch ASL warmup.
         self._progress = 1.0
 
 
@@ -395,7 +395,7 @@ class BCEWithLogitsLoss(nn.Module):
 
 
     def set_progress(self, progress):
-        # compatibility with FreeMatch
+        # Compatibility with the DABMatch training interface.
         pass
 
 

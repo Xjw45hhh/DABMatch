@@ -1,4 +1,4 @@
-# MUSeg 多标签半监督方法对照
+# DABMatch 多标签半监督方法对照
 
 全部对比实现位于本文件夹，原 `train.py`、`mlgcn/`、`data/` 和主配置不做修改。训练适配器在当前进程中接入方法专用模型和损失，继续调用原训练循环，因此沿用数据增强、优化器、EMA 验证、评估表与检查点字段；方法专用监督损失在下文单独说明。八个实验分别在独立子进程顺序运行，释放上一个实验占用的模型和显存。
 
@@ -16,7 +16,7 @@ python -m ssl_baselines.run --methods d2l_mat bbam pclp --output_root ssl_baseli
 python -m ssl_baselines.run --methods d2l_mat bbam pclp mean_teacher freematch --output_root ssl_baselines/outputs_new
 ```
 
-在项目根目录 `D:\free_mlgcn` 执行：
+在项目根目录 `D:\DABMatch` 执行：
 
 ```powershell
 python -m ssl_baselines.run --all
@@ -28,7 +28,7 @@ python -m ssl_baselines.run --all
 python -m ssl_baselines.run --all --dry_run
 ```
 
-`--all` 现在运行八种方法：FixMatch、CAP、DiCaP、D2L+MAT、BBAM、PCLP、Mean Teacher 和 FreeMatch。默认继承 `configs/freematch_mlgcn.yaml`：多标签数据 `dataset/custom_multi_grouped`、20% 有标签、原 `by_prefix` 抽样、随机种子 42、ResNet-101 / 448。各方法均在每个类别独立预测，使用 sigmoid 多标签判断；不是之前的单标签实验。D2L+MAT 使用四头结构，BBAM 使用余弦分类和专用损失，具体差异见下文。
+`--all` 现在运行八种方法：FixMatch、CAP、DiCaP、D2L+MAT、BBAM、PCLP、Mean Teacher 和 FreeMatch。默认继承 DABMatch 主配置 `configs/dabmatch.yaml`：多标签数据 `dataset/custom_multi_grouped`、20% 有标签、原 `by_prefix` 抽样、随机种子 42、ResNet-101 / 448。各方法均在每个类别独立预测，使用 sigmoid 多标签判断；不是之前的单标签实验。D2L+MAT 使用四头结构，BBAM 使用余弦分类和专用损失，具体差异见下文。
 
 原配置需要较大显存；可以对选中的方法采用同一组较小配置：
 
@@ -167,7 +167,7 @@ MAT 每轮在完整有标签训练集上搜索逐类阈值（默认 F0.5，步�
 
 将每个类别视为独立二分类任务，两个结果为 absent/present。每类分别维护 `time_p`、二元预测频率和二元硬标签直方图的 EMA，按 SAT 规则调节两个结果的置信阈值；根据获胜结果选择高置信正项或负项，其余项忽略。无监督项为逐元素掩码 BCE，分母为整个未标注批次的图像—类别条目数。默认硬标签，`momentum=0.999`，`use_quantile=false`。
 
-SAF 也分别在每个二分类任务上计算，再在有选择结果的类别间平均；保留公开实现的有符号目标，故日志 `ent` 可以为负。`fairness_weight` 默认 0.01。教师为停止梯度的当前学生；EMA 权重仍用于统一验证。没有加入当前主方法的 CAP 队列、先验配额、手工类别阈值、尾类权重。此 Bernoulli SAT/SAF 版本是明确的多标签适配，不是官方发布的多标签 FreeMatch。
+SAF 也分别在每个二分类任务上计算，再在有选择结果的类别间平均；保留公开实现的有符号目标，故日志 `ent` 可以为负。`fairness_weight` 默认 0.01。教师为停止梯度的当前学生；EMA 权重仍用于统一验证。没有加入 DABMatch 主方法的 CAP 队列、先验配额、手工类别阈值、尾类权重。此 Bernoulli SAT/SAF 版本是明确的多标签适配，不是官方发布的多标签 FreeMatch。
 
 ### 新增方法的运行及结果
 

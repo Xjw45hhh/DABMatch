@@ -1,8 +1,8 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""Generate traceable Grad-CAM reports for a multi-label classifier.
+"""Generate traceable Grad-CAM reports for DABMatch multi-label classifiers.
 
-The workflow mirrors the PETDet analysis tool at classification granularity:
+The DABMatch workflow operates at image/target-class granularity:
 one event is one image/target-class decision. Dataset evaluation mode renders
 selected TP/FP/FN events, while class mode explains requested classes for a
 single image or dataset images. Optional comparison maps explain another class

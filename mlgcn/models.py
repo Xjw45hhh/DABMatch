@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-ML-GCN model definitions adapted for the private multi-label dataset.
+ML-GCN model definitions for DABMatch and its multi-label baselines.
 
 Source / reference:
   - ML-GCN (megvii-research/ML-GCN): https://github.com/megvii-research/ML-GCN.git
-  - The prior (already working) implementation in D:\\freematch_mlgcn\\semilearn\\nets\\models_mlgcn.py
+  - DABMatch's standalone implementation of the ML-GCN model components.
 
 Provided components
 -------------------

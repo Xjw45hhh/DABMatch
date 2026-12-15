@@ -1,4 +1,4 @@
-"""Algorithm injection for the unchanged multi-label training runner.
+"""Algorithm injection for the DABMatch multi-label training runner.
 
 Method-specific classifiers, supervised/SSL objectives and auxiliary optimizer
 hooks are injected here. Evaluation and the outer loop come from the project.
@@ -9,7 +9,7 @@ import inspect
 import torch
 from torch.nn import functional as F
 
-from mlgcn.freematch import FreeMatchMultiLabel
+from mlgcn.dabmatch import DABMatchMuilLabel
 
 
 class IndexedImages(NamedTuple):
@@ -26,7 +26,7 @@ class PairedImages(NamedTuple):
     strong: torch.Tensor
 
 
-class ComparisonAlgorithm(FreeMatchMultiLabel):
+class ComparisonAlgorithm(DABMatchMuilLabel):
     """Keep the reference trainer while delegating SSL losses to a strategy."""
 
     def __init__(self, *args, strategy, comparison_name, phase="train",

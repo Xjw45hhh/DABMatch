@@ -1,4 +1,4 @@
-# Core training / evaluation stack for FreeMatch + ML-GCN + ASL (private multi-label).
+# Core training / evaluation stack for DABMatch (private multi-label).
 # Python 3.12 is recommended.
 torch>=2.0
 torchvision>=0.15
