@@ -53,7 +53,7 @@ unsup_pos_neg_balance: True # 正负分别归一化后平均；D组消融设为F
 fairness_weight: 0.15     # 熵正则公平项权重
 fairness_class_weight_max: 20.0
 
-# 以下单阈值参数仅为兼容旧命令/配置保留，不参与新的双阈值选择。
+# 以下单阈值参数仅为兼容freematch配置保留，不参与新的双阈值选择。
 time_p_init: 0.3
 use_quantile: True
 thresh_q: 0.75
