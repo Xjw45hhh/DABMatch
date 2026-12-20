@@ -25,7 +25,7 @@ python -m pip install -r requirements.txt
 
 项目默认使用 `custom_multi_grouped` 数据集，共包含 15 个类别和 3,160 张图像，其中训练集 2,212 张、验证集 632 张、测试集 316 张。图像及多标签标注依据 MUSeg 的 RGB 图像与语义标注整理，原始数据公开于 [Figshare](https://doi.org/10.6084/m9.figshare.28749098.v2)。
 
-### 2.2 数据存放结构
+### 2.2 数据结构
 
 将本项目数据集解压至仓库根目录下的 `dataset/`，目录结构如下。
 
@@ -172,11 +172,12 @@ python visualize_gradcam.py path/to/image.jpg --checkpoint outputs/freematch_mlg
 
 本项目典型训练权重采用 ResNet-101 + ML-GCN，计划在百度网盘提供下载。权重对应的训练方式和存放路径如下。
 
-| 编号  | 模型                     | 有标签数据比例 | 模型权重                                                                                                           |
-|:---:|:----------------------:|:-------:|:--------------------------------------------------------------------------------------------------------------:|
-| A   | 全监督 ML-GCN + BCE       | 100%    | [A_sup_mlgcn_bce](https://pan.baidu.com/s/1sCdmf_b7JAX-aypy0a4PCg?pwd=fnbc)                                    |
-| C   | DABMatch + BCE         | 20%     | [C_ssl_baseline_bce](https://pan.baidu.com/s/1sCdmf_b7JAX-aypy0a4PCg?pwd=fnbc)                                 |
-| H   | 仅有标签子集训练的 ML-GCN + BCE | 20%     | [H_weak_sup_grouped_bce](https://pan.baidu.com/s/1sCdmf_b7JAX-aypy0a4PCg?pwd=fnbc) |
+| 编号     | 模型                            | 有标签数据比例 | 模型权重                                                                               |
+|:------:|:-----------------------------:|:-------:|:----------------------------------------------------------------------------------:|
+| A      | 全监督 ML-GCN + BCE              | 100%    | [A_sup_mlgcn_bce](https://pan.baidu.com/s/1sCdmf_b7JAX-aypy0a4PCg?pwd=fnbc)        |
+| C      | DABMatch + BCE                | 20%     | [C_ssl_baseline_bce](https://pan.baidu.com/s/1sCdmf_b7JAX-aypy0a4PCg?pwd=fnbc)     |
+| H      | 仅有标签子集训练的 ML-GCN + BCE        | 20%     | [H_weak_sup_grouped_bce](https://pan.baidu.com/s/1sCdmf_b7JAX-aypy0a4PCg?pwd=fnbc) |
+| C_tail | DABMatch + BCE + tail_control | 20%     | [C_ssl_tail_control](https://pan.baidu.com/s/1sCdmf_b7JAX-aypy0a4PCg?pwd=fnbc)     |
 
 下载后将各组 `best.pth` 或 `final.pth` 放入对应目录。以 C 组为例，权重可直接用于测试。
 
