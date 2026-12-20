@@ -1,45 +1,62 @@
 # DABMatch
 
-DABMatch 是一个面向自定义数据集的**半监督多标签图像分类**项目。它利用少量有标签图像和其余无标签图像训练 ResNet + ML-GCN 分类器。仓库提供训练、评估、基准与消融实验，以及 Grad-CAM 可视化。
+DABMatch 是一个面向地下矿井场景的**半监督多标签图像分类**项目。模型采用 ResNet 提取图像特征，通过 ML-GCN 建模类别之间的关联，并结合类别自适应正负双阈值、EMA 教师、置信度加权一致性损失和熵正则化，利用少量有标签图像与大量无标签图像进行训练。
 
-## 快速开始
+## 1. 准备环境
 
-### 安装依赖
-
-建议使用 Python 3.12 和独立的虚拟环境。在仓库根目录执行以下命令。
+建议使用 Python 3.12 和独立的虚拟环境。在仓库根目录安装依赖。
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-训练支持 CPU 和 CUDA。使用 GPU 训练时，请安装支持 CUDA 的 PyTorch 和与之匹配的 torchvision。
+主要依赖包括 PyTorch（`torch>=2.0`）、torchvision（`>=0.15`）、NumPy、Pillow、scikit-learn、SciPy、PyYAML 和 pandas。训练支持 CPU 和 CUDA，推荐使用 CUDA GPU。使用 GPU 时请根据 CUDA 环境安装匹配的 PyTorch 和 torchvision。
 
-### 准备数据
+## 2. 数据准备
 
-请自行准备图像与标注，并将数据集放在默认目录 `dataset/custom_multi_grouped/`，或修改 [主配置](configs/dabmatch.yaml) 中的 `data_dir`。仓库通过 [`.gitignore`](.gitignore) 忽略 `dataset/` 和 `outputs/`，模型权重由训练生成。
+### 2.1 数据集下载
+
+数据集通过百度网盘提供，下载链接如下。
+
+| 数据集                                                                           | 说明              |
+|:-----------------------------------------------------------------------------:|:---------------:|
+| [DABMatch 多标签分类数据集](https://pan.baidu.com/s/1RZW8cwJUyB7iHOCKh3WOoQ?pwd=9pvs) | 本项目训练、验证和测试所用数据 |
+| 参考数据集（[MUSeg](https://pan.baidu.com/s/1DMEgVCwo8WreIzVoVSq1SA?pwd=b2qr)）      | 参考数据            |
+
+项目默认使用 `custom_multi_grouped` 数据集，共包含 15 个类别和 3,160 张图像，其中训练集 2,212 张、验证集 632 张、测试集 316 张。图像及多标签标注依据 MUSeg 的 RGB 图像与语义标注整理，原始数据公开于 [Figshare](https://doi.org/10.6084/m9.figshare.28749098.v2)。
+
+### 2.2 数据存放结构
+
+将本项目数据集解压至仓库根目录下的 `dataset/`，目录结构如下。
 
 ```text
-dataset/custom_multi_grouped/
-└── data/
-    ├── train/
-    ├── val/
-    ├── test/
-    ├── category.json
-    ├── train_anno.json
-    ├── val_anno.json
-    └── test_anno.json
+dataset/
+└── custom_multi_grouped/
+    ├── custom_glove_word2vec.pkl
+    └── data/
+        ├── train/              # 训练图像
+        ├── val/                # 验证图像
+        ├── test/               # 测试图像
+        ├── category.json       # 类别映射
+        ├── train_anno.json     # 训练集标注
+        ├── val_anno.json       # 验证集标注
+        └── test_anno.json      # 测试集标注
 ```
 
-`category.json` 将类别名映射到从 `0` 开始的连续 ID。
+如需使用其他多标签数据集，请修改 [`configs/dabmatch.yaml`](configs/dabmatch.yaml) 中的 `data_dir`、`inp_file` 和 `num_classes`。
+
+### 2.3 标注格式
+
+`category.json` 将类别名映射为从 `0` 开始的连续类别 ID，例如以下格式。
 
 ```json
 {
-  "cat": 0,
-  "dog": 1
+  "anchoring equipment": 0,
+  "cable": 1,
 }
 ```
 
-三个 `*_anno.json` 文件使用同一种格式。`file_name` 相对于对应的图像子目录，`labels` 列出图像包含的类别 ID。
+各数据划分的 `*_anno.json` 采用相同的多标签标注格式，`file_name` 为相对于对应图像子目录的文件名，`labels` 为图像包含的类别 ID 列表。
 
 ```json
 [
@@ -48,98 +65,147 @@ dataset/custom_multi_grouped/
 ]
 ```
 
-`train_anno.json` 包含全部训练图像及其标注。程序按 `labeled_ratio` 划分训练集，并在读取无标签子集时隐藏其标签。默认 `split_mode: by_prefix` 按文件名第一个 `-` 之前的前缀分组，每组至少保留一张有标签图像。文件名缺少共享前缀时，可设置 `split_mode: random`，在整个训练集上随机划分。
+`train_anno.json` 包含全部训练图像的标注。程序根据 `labeled_ratio` 自动划分有标签和无标签子集，并在训练时隐藏无标签子集的标注。默认设置为 `labeled_ratio: 0.2`、`split_mode: by_prefix`，按文件名第一个 `-` 之前的前缀分组抽样，每组至少保留一张有标签图像。
 
-使用 GloVe 时，将按类别 ID 排列的 `[类别数, 300]` 嵌入矩阵保存为数据集根目录下的 `custom_glove_word2vec.pkl`，并在配置中更新 `inp_file`。也可设置 `embedding: random` 使用随机类别嵌入。
+`custom_glove_word2vec.pkl` 保存按类别 ID 排列的 `[类别数, 300]` GloVe 嵌入矩阵。训练时程序依据有标签子集重新构建类别共现图，并自动生成 `custom_adj.pkl`、`labeled_anno.json` 以及 `labeled_adj_manifest.json`。
 
-### 训练
+## 3. 仓库结构
 
-主配置使用 ResNet-101、448 × 448 输入、BCE 监督损失和 `labeled_ratio: 0.2`。使用自己的数据时，将 `num_classes` 改为 `category.json` 中的类别数。训练按完整批次读取数据，小规模半监督实验可调低 `batch_size` 和 `uratio`，使有标签子集至少有 `batch_size` 张图像，无标签子集至少有 `batch_size * uratio` 张图像。
+```text
+DABMatch/
+├── configs/                         # DABMatch 及单标签 FreeMatch 配置
+│   └── dabmatch.yaml                # DABMatch 主配置文件
+├── data/                            # 多标签数据加载和尾类选择
+├── dataset/                         # 数据集存放目录
+├── mlgcn/
+│   ├── dabmatch.py                  # DABMatch 半监督训练算法
+│   ├── models.py                    # ResNet 与 ML-GCN 分类模型
+│   ├── pseudo_label.py              # 类别自适应正负伪标签选择
+│   ├── losses.py                    # 损失函数
+│   ├── metrics.py                   # 多标签评价指标
+│   ├── gradcam.py                   # Grad-CAM 可视化实现
+│   └── analysis.py                  # 模型及数据分析
+├── outputs/                         # 训练权重、日志与可视化结果
+├── single_label/                    # 单标签 FreeMatch 实现
+├── ssl_baselines/                   # 多标签半监督对照方法
+├── train.py                         # 模型训练入口
+├── evaluate.py                      # 独立评估入口
+├── visualize_gradcam.py             # Grad-CAM 可视化入口
+├── run_experiments.py               # 实验管理与结果汇总
+├── requirements.txt                # Python 依赖列表
+└── README.md
+```
+
+`dataset/` 和 `outputs/` 由 [`.gitignore`](.gitignore) 忽略，请按数据准备及训练权重章节创建对应目录。
+
+## 4. 训练模型
+
+以下命令均在仓库根目录执行。
+
+### 4.1 模型训练
+
+使用默认配置训练 DABMatch，监督损失为 BCE，有标签训练数据比例为 20%。
 
 ```bash
 python train.py --c configs/dabmatch.yaml
 ```
 
-默认运行目录为 `outputs/freematch_mlgcn/`，由配置中的 `save_dir` 和 `save_name` 决定。
+也可通过命令行指定 GPU、学习率及运行目录，命令行参数优先于 YAML 中的对应配置。
 
-| 文件 | 内容 |
-| --- | --- |
-| `best.pth` | 周期验证中按验证集 mAP 选出的最佳检查点 |
-| `final.pth` | 训练结束时保存的权重和验证、测试指标。存在 `best.pth` 时使用其权重 |
-| `train.log` | 训练与验证日志 |
-| `reproducibility.json` | 软件与硬件环境、随机种子、确定性设置和数据划分指纹 |
+```bash
+python train.py --c configs/dabmatch.yaml --gpu 0 --lr 0.005 --save_name dabmatch_run
+```
 
-### 评估
+默认输出目录为 `outputs/freematch_mlgcn/`，由 `save_dir` 和 `save_name` 决定。
 
-评估脚本从检查点恢复模型设置与数据路径，默认使用 EMA 权重。请确保训练时的数据路径仍可访问。
+| 文件                     | 内容                                 |
+| ---------------------- | ---------------------------------- |
+| `best.pth`             | 根据验证集 mAP 保存的最佳模型检查点               |
+| `final.pth`            | 训练结束时保存的模型权重及验证、测试指标，存在最佳检查点时使用其权重 |
+| `train.log`            | 训练与验证日志                            |
+| `reproducibility.json` | 随机种子、软件与硬件环境及数据划分指纹                |
+
+训练小规模数据集时，可适当减小 `batch_size` 和 `uratio`，确保有标签子集至少能组成一个 `batch_size` 的批次，半监督训练中的无标签子集至少能组成一个 `batch_size * uratio` 的批次。
+
+### 4.2 模型评估
+
+分别在验证集和测试集上评估训练好的模型。
 
 ```bash
 python evaluate.py --checkpoint outputs/freematch_mlgcn/final.pth --phase val
 python evaluate.py --checkpoint outputs/freematch_mlgcn/final.pth --phase test
 ```
 
-结果写入检查点同目录下的 `metrics_val.csv` 和 `metrics_test.csv`，包含 mAP、Macro-F1、Micro-F1、Hamming loss 和逐类指标。离散预测默认使用 `0.5` 的概率阈值，可通过 `--threshold` 调整。
+评估脚本从检查点恢复模型配置和数据路径，默认使用 EMA 权重。使用下载的权重时，请准备相同类别顺序及目录结构的数据集，并将 `--checkpoint` 替换为对应的权重路径。可通过 `--threshold` 调整多标签预测的概率阈值（默认 `0.5`）。
 
-## 方法概览
+评估结果包含 mAP、Macro-F1、Micro-F1、Hamming loss、尾类指标及逐类指标，默认保存为检查点所在目录的 `metrics_val.csv` 和 `metrics_test.csv`。
 
-- ResNet 提取图像特征，ML-GCN 用**标签共现图**和类别嵌入生成分类权重。每次训练仅以本次有标签子集重建标签图，并在数据集根目录写入 `custom_adj.pkl`、`labeled_anno.json` 和 `labeled_adj_manifest.json`。独立评估从检查点恢复对应的标签图。
-- 默认的 `cap` 模式受 CAP 启发，根据有标签子集的类别频率和近期教师预测的分位数，为各类计算**正、负阈值**。达到或超过正阈值时选为正伪标签，达到或低于负阈值时选为负伪标签，中间区域忽略。配置 `pseudo_threshold_mode: fixed` 可使用固定双阈值。
-- 有标签图像使用 BCE 或 ASL。**指数滑动平均（EMA）教师**从无标签图像的弱增强视图生成伪标签，学生模型对强增强视图进行预测。无标签损失由置信度加权的逐类 BCE 一致性损失和基于 FreeMatch 的熵正则项组成，默认采用软伪标签。
+### 4.3 Grad-CAM 可视化
 
-## 实验与对照
-
-### 基准与消融
-
-`run_experiments.py` 提供全监督、部分标签监督、DABMatch、分类头消融和标注比例实验。先查看实验列表，再选择要运行的组合。
-
-```bash
-python run_experiments.py --dry
-python run_experiments.py --only A_sup_mlgcn_bce,C_ssl_mlgcn,D_ssl_mlgcn --out_csv outputs/experiments_summary.csv
-```
-
-上述组合在默认主配置下比较全监督 ML-GCN + BCE、DABMatch + BCE 和 DABMatch + ASL。主配置启用 `deterministic` 并设置 `seed: 42`。复现实验时请保留数据及标注顺序、配置、权重初始化和依赖版本，使用不同的 `save_name` 保留各次运行记录。
-
-### 半监督方法对照
-
-多标签对照包含 FixMatch、CAP、DiCaP、D2L+MAT、BBAM、PCLP、Mean Teacher 和 FreeMatch，默认继承 DABMatch 的主配置。方法差异和运行选项详见 [多标签对照文档](ssl_baselines/README.md)。
-
-```bash
-python -m ssl_baselines.run --methods fixmatch cap mean_teacher
-```
-
-独立的单标签 FreeMatch 使用 [单标签配置](configs/freematch_single_label.yaml)。该入口使用单标签数据，标注中同时包含整数 `label` 和只含该类别 ID 的 `labels`。
-
-```bash
-python -m single_label.train_single_label --config configs/freematch_single_label.yaml
-```
-
-## Grad-CAM 可视化
-
-`visualize_gradcam.py` 可在验证集上生成真阳性、假阳性和假阴性的热图，也可解释单张图像。`--classes` 接受 `category.json` 中的类别名或类别 ID，示例使用类别 `0`。
+对验证集中的目标类别生成 Grad-CAM 热图，分析真阳性（TP）、假阳性（FP）及假阴性（FN）样本。
 
 ```bash
 python visualize_gradcam.py --checkpoint outputs/freematch_mlgcn/final.pth --phase val --classes 0 --auto-compare --max-events-per-type 5
+```
+
+也可对单张图像进行可视化（将 `path/to/image.jpg` 替换为实际图像路径）。
+
+```bash
 python visualize_gradcam.py path/to/image.jpg --checkpoint outputs/freematch_mlgcn/final.pth --mode class --classes 0 --auto-compare
 ```
 
-`--auto-compare` 选择目标类别之外得分最高的类别，生成对比类别和两者 logit 差值的热图。结果默认保存在检查点目录下的 `gradcam_<phase>/`，也可用 `--output-dir` 指定新目录或空目录。产物包含热图、运行摘要 `summary.json` 和逐样本记录 `samples.csv`。数据集评估模式另存逐类难度排名 `class_ranking.csv`。
+常用可视化参数如下。
 
-## 仓库结构
+| 参数                      | 说明                                   |
+| ----------------------- | ------------------------------------ |
+| `--phase`               | 数据划分，可选 `train`、`val` 或 `test`       |
+| `--classes`             | 目标类别，可使用类别名称或 ID                     |
+| `--auto-compare`        | 选择目标类别之外得分最高的类别，同时生成对比类别和 logit 差值热图 |
+| `--max-events-per-type` | 限制每个类别、每种预测结果的可视化样本数量                |
+| `--target-layer`        | 目标卷积层，可选 `layer3` 或 `layer4`（默认）     |
+| `--data-dir`            | 指定数据集根目录，单图模式也需要原类别映射文件              |
+| `--output-dir`          | 指定一个新目录或空目录保存结果                      |
 
-| 路径 | 用途 |
-| --- | --- |
-| [`configs/`](configs/) | DABMatch 和单标签 FreeMatch 配置 |
-| [`data/`](data/) | 多标签数据加载与尾类选择 |
-| [`mlgcn/`](mlgcn/) | DABMatch、ML-GCN、损失函数、评估指标与 Grad-CAM |
-| [`train.py`](train.py)、[`evaluate.py`](evaluate.py) | 多标签训练与独立评估 |
-| [`run_experiments.py`](run_experiments.py) | 基准、消融实验与汇总 |
-| [`visualize_gradcam.py`](visualize_gradcam.py) | 分类 Grad-CAM |
-| [`ssl_baselines/`](ssl_baselines/) | 多标签半监督对照实现 |
-| [`single_label/`](single_label/) | 独立的单标签 FreeMatch 实现 |
+默认结果保存在检查点目录的 `gradcam_<phase>/` 下，包括热图、`summary.json`、`samples.csv` 和数据集评估模式下的逐类难度排名 `class_ranking.csv`。
 
-## 参考实现
+## 5. 训练权重
 
-- FreeMatch 半监督框架与熵正则。[Semi-supervised-learning](https://github.com/microsoft/Semi-supervised-learning)
-- ML-GCN 多标签分类模型与标签关系图。[ML-GCN](https://github.com/megvii-research/ML-GCN)
-- ASL 多标签非对称损失。[ASL](https://github.com/Alibaba-MIIL/ASL)
-- CAP 类别先验与伪标签选择。[SSMLL-CAP](https://github.com/xiemk/SSMLL-CAP)
+本项目典型训练权重采用 ResNet-101 + ML-GCN，计划在百度网盘提供下载。权重对应的训练方式和存放路径如下。
+
+| 编号  | 模型                     | 有标签数据比例 | 模型权重                                                                                                           |
+|:---:|:----------------------:|:-------:|:--------------------------------------------------------------------------------------------------------------:|
+| A   | 全监督 ML-GCN + BCE       | 100%    | [A_sup_mlgcn_bce](https://pan.baidu.com/s/1sCdmf_b7JAX-aypy0a4PCg?pwd=fnbc)                                    |
+| C   | DABMatch + BCE         | 20%     | [C_ssl_baseline_bce](https://pan.baidu.com/s/1sCdmf_b7JAX-aypy0a4PCg?pwd=fnbc)                                 |
+| H   | 仅有标签子集训练的 ML-GCN + BCE | 20%     | [H_weak_sup_grouped_bce](https://pan.baidu.com/s/1sCdmf_b7JAX-aypy0a4PCg?pwd=fnbc) |
+
+下载后将各组 `best.pth` 或 `final.pth` 放入对应目录。以 C 组为例，权重可直接用于测试。
+
+```bash
+python evaluate.py --checkpoint outputs/C_ssl_baseline_bce/final.pth --phase test
+```
+
+## 6. 超参数
+
+DABMatch 的主要超参数均可在 [`configs/dabmatch.yaml`](configs/dabmatch.yaml) 中修改。以下为当前默认配置的核心参数。
+
+| 参数              | 默认值         | 说明                 |
+|:---------------:|:-----------:|:------------------:|
+| `img_size`      | 448         | 输入图像分辨率（448 × 448） |
+| `backbone`      | `resnet101` | 特征提取网络             |
+| `pretrained`    | `True`      | 使用 ImageNet 预训练权重  |
+| `epochs`        | 120         | 最大训练轮数             |
+| `batch_size`    | 8           | 有标签批次大小            |
+| `uratio`        | 3           | 无标签批次大小为有标签批次的 3 倍 |
+| `lr`            | 0.005       | 基础学习率              |
+| `num_eval_iter` | 500         | 验证间隔（迭代步数）         |
+
+## 7. 参考文献
+
+1. Li, S., et al. (2025). [MUSeg: A multimodal semantic segmentation dataset for complex underground mine scenes](https://www.nature.com/articles/s41597-025-05493-9). *Scientific Data*.
+2. He, K., Zhang, X., Ren, S., & Sun, J. (2016). [Deep Residual Learning for Image Recognition](https://openaccess.thecvf.com/content_cvpr_2016/papers/He_Deep_Residual_Learning_CVPR_2016_paper.pdf). CVPR.
+3. Chen, Z.-M., Wei, X.-S., Wang, P., & Guo, Y. (2019). [Multi-Label Image Recognition With Graph Convolutional Networks](https://openaccess.thecvf.com/content_CVPR_2019/papers/Chen_Multi-Label_Image_Recognition_With_Graph_Convolutional_Networks_CVPR_2019_paper.pdf). CVPR. [ML-GCN 代码](https://github.com/megvii-research/ML-GCN)
+4. Wang, Y., et al. (2023). [FreeMatch: Self-adaptive Thresholding for Semi-supervised Learning](https://openreview.net/pdf?id=PDrUPTXJI_A). ICLR. [FreeMatch 代码](https://github.com/microsoft/Semi-supervised-learning)
+5. Xie, M.-K., et al. (2023). [Class-Distribution-Aware Pseudo-Labeling for Semi-Supervised Multi-Label Learning](https://proceedings.neurips.cc/paper_files/paper/2023/hash/5195825ee60d7efc1e42b7f3f3137040-Abstract.html). NeurIPS. [CAP 代码](https://github.com/xiemk/SSMLL-CAP)
+6. Ridnik, T., et al. (2021). [Asymmetric Loss for Multi-Label Classification](https://openaccess.thecvf.com/content/ICCV2021/papers/Ridnik_Asymmetric_Loss_for_Multi-Label_Classification_ICCV_2021_paper.pdf). ICCV. [ASL 代码](https://github.com/Alibaba-MIIL/ASL)
+7. Pennington, J., Socher, R., & Manning, C. D. (2014). [GloVe: Global Vectors for Word Representation](https://aclanthology.org/D14-1162/). EMNLP.
+8. Selvaraju, R. R., et al. (2017). [Grad-CAM: Visual Explanations from Deep Networks via Gradient-Based Localization](https://openaccess.thecvf.com/content_ICCV_2017/papers/Selvaraju_Grad-CAM_Visual_Explanations_ICCV_2017_paper.pdf). ICCV.
